@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/studiopomar/pomar-lts/main/public/studio-pomar-icon-4096.png" alt="Logo do Studio Pomar" width="120" height="120" />
+<img src="assets/icon.png" alt="Ícone do Kamafeu Studio" width="120" height="120" />
 
 # Kamafeu Studio
 
@@ -20,9 +20,8 @@
 
 [Downloads](https://github.com/studiopomar/kamafeu/releases) | [Primeiros passos](#primeiros-passos) | [Compilação](#instruções-de-compilação) | [Histórico de alterações](docs/project/CHANGELOG.md)
 
-> **Estado atual:** `4.0.0`, codinome **Disco**. Esta é a nova série principal em desenvolvimento; ainda não representa uma publicação ou release pronta. O fluxo vocal essencial continua sujeito à validação nas plataformas suportadas. Consulte a [barra para a primeira versão estável](docs/project/release-readiness.md). Copaíba, KAMUSE, KFV2 e outras ferramentas autorais recentes são experimentais.
-
-> **Codinome da série:** **Disco**. O pacote usa SemVer `4.0.0`.
+> [!NOTE]
+> **Estado atual:** `4.0.0`, codinome **Disco** (série principal em desenvolvimento ativo; ainda não representa uma release final estável). O fluxo vocal essencial continua sujeito à validação nas plataformas suportadas — consulte a [barra para a primeira versão estável](docs/project/release-readiness.md). Copaíba, KAMUSE, KFV2 e outras ferramentas autorais recentes são experimentais.
 
 <details>
 <summary>Linha de lançamentos, suporte e codinomes</summary>
@@ -47,18 +46,14 @@ seguinte; não representam uma política de suporte estendida para versões anti
 
 <table>
   <tr>
-    <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_windows-installer-x64.png" width="190" alt="Windows Installer x64" /></a></td>
     <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_windows-zip-x64.png" width="190" alt="Windows zip x64" /></a></td>
     <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_mac-dmg-arm64.png" width="190" alt="Mac Apple Silicon" /></a></td>
     <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_mac-dmg-x86_64.png" width="190" alt="Mac Intel x86_64" /></a></td>
-  </tr>
-  <tr>
-    <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_linux-AppImage-x64.png" width="190" alt="Linux AppImage x86_64" /></a></td>
-    <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_linux-deb-x64.png" width="190" alt="Linux deb x86_64" /></a></td>
-    <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_linux-rpm-x64.png" width="190" alt="Linux rpm x86_64" /></a></td>
     <td><a href="https://github.com/studiopomar/kamafeu/releases"><img src="https://raw.githubusercontent.com/ungive/discord-music-presence/master/assets/download_linux-tar-gz-x64.png" width="190" alt="Linux tar.gz x86_64" /></a></td>
   </tr>
 </table>
+
+<sub>Também disponível nas <a href="https://github.com/studiopomar/kamafeu/releases">Releases</a>: <strong>Linux Flatpak</strong> (<code>.flatpak</code>) e <strong>Android ARM64</strong> (<code>.apk</code> experimental) · Veja <a href="#instalação-para-usuários-finais">instruções de instalação</a>.</sub>
 
 </div>
 
@@ -70,41 +65,88 @@ O nome **Kamafeu** faz referência à tradicional joia em camafeu, esculpida man
 
 ## Sumário
 
-- [Recursos do sistema](#recursos-do-sistema)
-  - [Piano roll e composição melódica](#piano-roll-e-composição-melódica)
-  - [Bancos de voz e suporte fonético](#bancos-de-voz-e-suporte-fonético)
-  - [Processamento e efeitos (DSP)](#processamento-e-efeitos-dsp)
-  - [Personalização e temas visuais](#personalização-e-temas-visuais)
-- [Arquitetura e fluxo de síntese](#arquitetura-e-fluxo-de-síntese)
-- [Formatos de arquivo suportados](#formatos-de-arquivo-suportados)
-- [Motores de áudio](#motores-de-áudio-resamplers-e-wavtools)
-  - [Motores de afinação (Resamplers)](#motores-de-afinação-resamplers)
-  - [Motores de junção e emenda de fonemas (Wavtools)](#motores-de-junção-e-emenda-de-fonemas-wavtools)
-- [Copaiba Voicebank Toolkit (Experimental)](#copaiba-voicebank-toolkit-experimental)
-- [Primeiros passos](#primeiros-passos)
-- [Instalação para usuários finais](#instalação-para-usuários-finais)
-- [Versão mobile (Android; iOS em avaliação)](#versão-mobile-android-ios-em-avaliação)
-- [Arquivos de configuração, cache e logs](#arquivos-de-configuração-cache-e-logs)
-- [Instruções de compilação](#instruções-de-compilação)
-  - [Linux](#linux)
-  - [FreeBSD](#freebsd)
-  - [macOS](#macos)
-  - [Windows](#windows)
-- [Interface de linha de comando](#interface-de-linha-de-comando)
-- [Documentação do projeto](docs/README.md)
-- [Extensões](#extensões)
-- [Contrato de extensões](docs/development/extensoes.md)
-- [Tabela de atalhos de teclado](#tabela-de-atalhos-de-teclado)
-- [Estrutura do código-fonte](#estrutura-do-código-fonte)
-- [Mapa detalhado dos arquivos](docs/architecture/file-map.md)
-- [Auditoria comparativa](docs/architecture/upstream-improvement-audit.md)
-- [Star History](#star-history)
-- [Licença](#licença)
+**Nesta página**
+- [Primeiros passos](#primeiros-passos) · [Instalação para usuários finais](#instalação-para-usuários-finais)
+- [Recursos do sistema](#recursos-do-sistema) ([Piano roll](#piano-roll-e-composição-melódica) · [Bancos de voz](#bancos-de-voz-e-suporte-fonético) · [DSP](#processamento-e-efeitos-dsp) · [Temas](#personalização-e-temas-visuais))
+- [Formatos de arquivo suportados](#formatos-de-arquivo-suportados) · [Motores de áudio](#motores-de-áudio-resamplers-e-wavtools) · [Copaiba Toolkit](#copaiba-voicebank-toolkit-experimental)
+- [Arquitetura e fluxo de síntese](#arquitetura-e-fluxo-de-síntese) · [Por baixo dos panos](#por-baixo-dos-panos)
+- [Dependências, configuração e mobile](#dependências-em-tempo-de-execução) · [Especificações técnicas](#especificações-técnicas)
+- [Instruções de compilação](#instruções-de-compilação) ([Linux](#linux) · [FreeBSD](#freebsd) · [macOS](#macos) · [Windows](#windows))
+- [Interface de linha de comando, Automação & MCP](#interface-de-linha-de-comando) · [Extensões](#extensões)
+- [Tabela de atalhos de teclado](#tabela-de-atalhos-de-teclado) · [Auditoria de renders](#auditoria-de-renders) · [Estrutura do código-fonte](#estrutura-do-código-fonte)
+- [Star History](#star-history) · [Licença](#licença)
+
+**Documentação complementar**
+- [Índice da documentação](docs/README.md) · [Mapa detalhado dos arquivos](docs/architecture/file-map.md) · [Contrato de extensões](docs/development/extensoes.md) · [Auditoria comparativa](docs/architecture/upstream-improvement-audit.md)
+
+## Primeiros passos
+
+1. **Obtenha o executável:** Baixe a versão correspondente ao seu sistema operacional na aba de [Releases](https://github.com/studiopomar/kamafeu/releases) ou realize a compilação local.
+2. **Carregue um banco de voz:** Abra a aba de cantores no painel lateral e selecione uma pasta de voicebank contendo arquivos `.wav` e `oto.ini`.
+3. **Crie ou importe sequências:** Desenhe notas com o lápis (`N`) ou importe projetos `.ustx`, `.ust` ou `.mid` pelo menu **Arquivo**.
+4. **Configure a fonética:** Selecione o fonemizador apropriado no menu **Modos Vocais** ou insira aliases manualmente nas notas.
+5. **Modele a afinação:** Utilize a ferramenta de pitch (`P`) para criar curvas de transição, portamentos e vibratos.
+6. **Reproduza e exporte:** Pressione `Espaço` para ouvir a prévia e utilize o menu **Arquivo -> Exportar Áudio** para gerar o arquivo final em WAV ou FLAC.
+
+## Instalação para usuários finais
+
+Os pacotes oficiais são publicados na página de [Releases](https://github.com/studiopomar/kamafeu/releases).
+Cada pacote inclui o editor, o Copaiba e os resamplers externos compilados para a
+plataforma correspondente.
+
+### Windows
+
+1. Baixe o pacote `windows-x64` ou `windows-x86`.
+2. Extraia o `.zip` para uma pasta de sua preferência.
+3. Execute `kamafeu.exe`.
+
+O Windows x64 é a opção recomendada. O pacote não possui instalador tradicional;
+o programa pode ser executado diretamente da pasta extraída.
+
+### macOS
+
+1. Baixe o pacote `macos-arm64` para Apple Silicon ou `macos-intel` para Macs Intel.
+2. Abra o `.dmg` e execute `Kamafeu.app`.
+3. Caso o macOS exiba um aviso de segurança, autorize o aplicativo em **Ajustes do Sistema -> Privacidade e Segurança**.
+
+Os artefatos podem não estar assinados ou notarizados, dependendo da release.
+
+### Linux
+
+1. **Binário portátil (`.tar.gz`)**: baixe o pacote `linux-x64`, extraia o `.tar.gz` e execute `./kamafeu` a partir da pasta extraída.
+2. **Flatpak (bundle `.flatpak`)**: o Kamafeu ainda não está publicado no Flathub (por isso não aparece na busca da loja de aplicativos). Baixe o arquivo `kamafeu-<versão>-linux-x64.flatpak` na página de [Releases](https://github.com/studiopomar/kamafeu/releases) e instale pelo terminal usando `--bundle`:
+
+```bash
+flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user --bundle ./kamafeu-<versão>-linux-x64.flatpak
+flatpak run org.studiopomar.Kamafeu
+```
+
+> **Dica:** usar `--bundle` garante que o `flatpak` interprete o arquivo como pacote binário `.flatpak` (evitando o erro `.flatpakref inválido` caso o sistema tente abri-lo como arquivo de referência).
+
+O pacote `.tar.gz` é distribuído como binário portátil, mas ainda depende das bibliotecas
+gráficas e de áudio indicadas na seção de compilação. Para resamplers Windows,
+instale o Wine antes de abrir o projeto.
+
+### Android
+
+1. Baixe o APK Android ARM64 quando ele estiver anexado à release.
+2. Autorize a instalação de aplicativos externos, se necessário.
+3. Instale o APK e conceda acesso aos arquivos quando solicitado.
+
+O APK é experimental. No Android, os caminhos disponíveis são os nativos
+WORLD e Galapagos; falhas de Tainah retornam erro sem trocar para SOLA. Resamplers externos
+e executáveis Windows não são suportados.
+
+### iOS
+
+Não há pacote oficial para iOS nesta release. A seção de requisitos usa iOS 15.1
+apenas como referência de compatibilidade de aplicativos modernos.
 
 ## Recursos do sistema
 
 ### Piano roll e composição melódica
-- **Ferramentas de edição:** Ponteiro de seleção e movimentação (`V`), lápis de desenho contínuo (`N`), divisão de notas (`C`) e borracha (`E`).
+- **Ferramentas de edição:** Ponteiro (`1` / `V`), Lápis (`2` / `N`), Pincel contínuo quantizado (`3` / `B`), Pitch (`4` / `P`), Corte (`5` / `C`), Borracha (`6` / `E`), Anotações (`7` / `D`), Carimbo de acordes (`8`) e Audição de altura (`9`), organizadas em uma barra segmentada no topo do Piano Roll.
 - **Doze ações na barra do Piano Roll:** repetir frases, esticar/comprimir tempo, arpejar, aplicar strum, ajustar alturas à escala ativa, copiar pitchbend, copiar vibrato, criar uma rampa de dinâmica, distribuir ou alinhar inícios, selecionar notas da mesma altura e inverter a seleção. As ações exigem seleção explícita; cópias e alinhamento usam a nota em foco como origem.
 - **Prévia de transformações:** notas e curvas propostas aparecem sobre a grade antes de aplicar. Repetição aceita de 1 a 8 cópias; escala temporal vai de 50% a 200%; arpejo parte do passo da grade e strum começa com 25 ms entre notas. Novas colisões fora da seleção exigem marcar “Permitir sobreposições”. Aplicar gera uma única etapa de desfazer; mudar a parte ou a seleção cancela a prévia.
 - **Desenho e modelagem de afinação:** Pincel livre de pitch (`P`), glissando em linha reta, pincel gerador de vibrato e suavizador de curvas. Suporte completo a pontos de portamento e envelopes com curvas S, lineares e Bézier.
@@ -132,11 +174,10 @@ O nome **Kamafeu** faz referência à tradicional joia em camafeu, esculpida man
 - **Compatibilidade UTAU e OpenUtau:** Leitura e gravação de arquivos `oto.ini` em codificações UTF-8 e Shift-JIS com suporte a múltiplos tons via `prefix.map`.
 - **Campos do `oto.ini`:** Campos numéricos presentes, mas vazios, equivalem a `0`, assim como `0` explícito. Alias vazio usa o nome do WAV; coluna ausente ou número malformado continua sendo erro de validação.
 - **Fonemizadores integrados:**
-- Japonês: CV (Hiragana), VCV e CVVC com conversão automática Romaji para Kana.
-- Conversão de letras japonesas: limpeza de caracteres não-Hiragana com normalização de Katakana e conversão contextual de aliases CV/VCV pelo menu da nota.
-  - Português: BRAPA VCCV, CVC, CVVC e VCV, além de conversão ortográfica G2P.
-  - Inglês: VCCV com suporte completo ao inventário fonético de encontros consonantais.
-  - Modo manual: Inserção direta de aliases e subfonemas separados por ponto ou ponto e vírgula.
+  - **Japonês:** CV (Hiragana), VCV e CVVC com conversão automática Romaji para Kana, limpeza de caracteres não-Hiragana (normalizando Katakana) e conversão contextual CV/VCV pelo menu da nota.
+  - **Português:** BRAPA VCCV, CVC, CVVC e VCV, além de conversão ortográfica G2P.
+  - **Inglês:** VCCV com suporte completo ao inventário fonético de encontros consonantais.
+  - **Modo manual:** Inserção direta de aliases e subfonemas separados por ponto ou ponto e vírgula.
 - **Régua de fonemas:** Visualização gráfica dos limites de corte, preutterance, overlap e consoante fixa diretamente abaixo do piano roll.
 - **Pacotes compactados `.kfv`:** Formato do Kamafeu para distribuição de cantores virtuais com metadados e áudio empacotados.
 
@@ -178,6 +219,54 @@ Grafite quente, notas em ameixa e seleção coral, com curvas em lilás suave e 
 
 #### Horta Mikan
 <img src="assets/themes/theme_mikan_teal.png" alt="Tema Horta Mikan" width="100%" />
+
+## Formatos de arquivo suportados
+
+O Kamafeu Studio lê e grava projetos em múltiplos formatos do ecossistema de síntese vocal:
+
+| Formato | Extensão | Importação | Exportação | Descrição técnica |
+| --- | --- | :---: | :---: | --- |
+| **Arquivo de Projeto Saturno** | `.aps` | Sim | Sim | **Formato nativo do Kamafeu Studio.** Armazena em JSON estruturado todas as faixas vocais, partes de áudio WAV, curvas contínuas de pitch bend em alta resolução, envelopes de 5 pontos, configurações do FX Rack e metadados de projeto. |
+| **OpenUtau Project** | `.ustx` | Sim | Sim | **Formato moderno do OpenUtau (YAML).** Preserva estrutura multifaixa, cantores atribuídos, expressões dinâmicas, curvas de afinação e parâmetros de respiração/gênero. |
+| **UTAU Sequence Text** | `.ust` | Sim | Sim | **Formato clássico do UTAU.** Arquivo de texto estruturado por seções `[#0000]` contendo notas, letras, andamento (BPM), portamentos (`PBType`, `PBDst`) e envelopes de amplitude. |
+| **Standard MIDI File** | `.mid`, `.midi` | Sim | Sim | **Padrão internacional MIDI.** Importa e exporta notas, tempos métricos, andamento e mensagens de pitch wheel para intercâmbio com DAWs como Reaper, FL Studio, Ableton e Logic Pro. |
+| **UtaFormatix Data** | `.ufdata` | Sim | Sim | **Esquema universal de intercâmbio (JSON).** Exporta notas, tempo e pitch; não armazena FX rack, áudio de arranjo ou metadados específicos do Kamafeu. A exportação informa essas perdas. |
+| **Synthesizer V Project** | `.svp` | Sim | Sim | **Formato de projeto do Synthesizer V (Dreamtonics).** Conversão direta de trilhas melódicas, notas, letras e divisões silábicas. |
+| **VOCALOID Sequence** | `.vsqx` | Sim | Sim | **Formato de sequência XML do VOCALOID (Yamaha).** Converte dados de trilhas de canto (`vocaloidStyleTrack`), notas musicais, letras e curvas de pitch bend. |
+| **Kamafeu Voicebank** | `.kfv` | Sim | Sim | **Pacote de cantor do Kamafeu Studio (ZIP compactado).** Agrupa gravações de áudio WAV, arquivos `oto.ini`, `character.txt`, `prefix.map` e metadados de identificação do banco de voz. |
+
+Os formatos `.aps`, `.ustx`, `.ust`, `.mid`/`.midi` e `.kfv` são os formatos
+mais diretamente integrados ao fluxo do Kamafeu. `.ufdata`, `.svp` e `.vsqx`
+possuem conversores próprios e devem ser tratados como formatos de intercâmbio:
+algumas informações específicas de cada aplicativo podem não ter equivalente no
+modelo interno do Kamafeu e, portanto, podem não sobreviver a uma conversão de
+ida e volta.
+
+## Motores de áudio (Resamplers e Wavtools)
+
+O Kamafeu Studio permite alternar entre o pipeline nativo de processamento e ferramentas clássicas de linha de comando:
+
+### Motores de afinação (Resamplers)
+- **Tainah:** Resampler WORLD integrado ao Kamafeu por uma biblioteca compartilhada sob LGPL-3.0, com renderização paralela multi-core (`randn` `thread_local`) e cache de análise LRU limitado por bytes com limpeza automática ao trocar de voicebank. Estende a sustentação e preserva ataques e caudas conforme os tempos de `oto.ini`, com suporte às flags `g`, `t`, `B` e `H`. Erros de carregamento, análise, síntese ou cobertura são informados sem troca automática para SOLA ou redimensionamento. A biblioteca Tainah 2.1.0 já acompanha os pacotes desktop, então não é preciso instalá-la à parte para usá-la no Kamafeu. O Tainah também pode ser baixado separadamente para testar em outros sintetizadores compatíveis com o protocolo de resampler UTAU. Veja o [repositório do Tainah](https://github.com/studiopomar/Tainah-rt/tree/main) e os [downloads](https://github.com/studiopomar/Tainah-rt/releases/latest). Consulte o [estado auditado dos motores](docs/kfv2/engine-audit.md).
+- **SOLA (Nativo · experimental):** Driver nativo independente e backend explicitamente usado pelo preview KFV 2 atual. A comparação auditiva necessária para escolher um backend de referência ainda não foi concluída.
+- **straycat-rs (UtaUtaUtau):** Motor padrão recomendado para máxima compatibilidade e clareza acústica.
+- **Motores externos:** Suporte transparente a executáveis da comunidade como `Hifisampler`, `macres`, `moresampler`, `OpenMoresampler`, `world4utau`, `TIPS` e `Organum`. Os artefatos de release compilam `straycat-rs` e Organum quando a plataforma permite; o `openmoresampler.exe` versionado do repositório é um artefato separado e só deve ser considerado incluído quando estiver presente no pacote baixado. No macOS e Linux, executáveis Windows dependem do Wine. Consulte os [avisos de terceiros](docs/legal/NOTICE.md).
+
+### Motores de junção e emenda de fonemas (Wavtools)
+- **Andromeda (wavtool alternativo):** Implementação nativa que aplica o envelope UTAU por fonema com curva cosseno. A concatenação/alinhamento de fase é fornecida por outros caminhos do mixer.
+- **wavtool-yawu / wavtool clássico:** Junção e costura de fonemas via linha de comando com suporte a fluxo contínuo por frases.
+
+## Copaiba Voicebank Toolkit (Experimental)
+
+> **Aviso de desenvolvimento:** O Copaiba Toolkit é um utilitário em estágio experimental e não está pronto para uso em produção. Sua interface, estrutura de dados e rotinas de gravação de arquivos ainda passam por alterações frequentes.
+
+O **Copaiba** foi projetado para calibragem, teste e organização de bancos de voz UTAU. Ele pode ser aberto como utilitário independente (`copaiba`) ou acionado a partir de qualquer fonema na régua do Kamafeu para inspeção dos parâmetros da `oto.ini`:
+
+- **Offset:** Início útil da amostra, descartando silêncios ou ruídos mecânicos de captação.
+- **Consonant (Consoante fixa):** Intervalo temporal que não sofre estiramento durante alterações de andamento.
+- **Cutoff:** Ponto de término da amostra. Valores positivos cortam a partir do final do arquivo; valores negativos determinam a extensão a partir do offset.
+- **Preutterance:** Antecipação do ataque consonantal em relação à batida métrica da nota.
+- **Overlap:** Extensão da sobreposição suave com o fonema anterior para evitar descontinuidades.
 
 ## Arquitetura e fluxo de síntese
 
@@ -230,6 +319,9 @@ A arquitetura do Kamafeu Studio foi projetada de ponta a ponta em Rust para gara
 ## Por baixo dos panos
 
 Esta seção descreve o caminho que uma nota percorre dentro do Kamafeu. A interface é apenas a camada visível: o resultado audível depende da combinação entre o modelo persistido, a resolução fonética, a geometria do `oto.ini`, o motor de resampling, o wavtool e o scheduler de áudio.
+
+<details>
+<summary>Ler o guia técnico completo em 10 etapas (modelo, fonemização, timing, drivers, mixer, cache e garantias)</summary>
 
 ### 1. O projeto é um modelo temporal, não uma lista de eventos soltos
 
@@ -358,119 +450,9 @@ Ainda assim, três camadas exigem validação no computador do usuário:
 - voicebank específico, codificação, aliases e qualidade do `oto.ini`;
 - executáveis externos, Wine, bibliotecas compartilhadas e comportamento do resampler escolhido.
 
-Por isso `3.0` inaugura a série Calafate, enquanto a última milha acústica continua dependendo dos recursos instalados em cada máquina.
+Por isso a série `4.0` (**Disco**) reforça o núcleo nativo (Tainah WORLD multi-core com cache LRU, escrita atômica de projetos, Undo/Redo com compartilhamento estrutural `Arc` e otimizações SIMD SSE2/NEON), enquanto a última milha acústica continua dependendo dos recursos instalados em cada máquina.
 
-## Formatos de arquivo suportados
-
-O Kamafeu Studio lê e grava projetos em múltiplos formatos do ecossistema de síntese vocal:
-
-| Formato | Extensão | Importação | Exportação | Descrição técnica |
-| --- | --- | :---: | :---: | --- |
-| **Arquivo de Projeto Saturno** | `.aps` | Sim | Sim | **Formato nativo do Kamafeu Studio.** Armazena em JSON estruturado todas as faixas vocais, partes de áudio WAV, curvas contínuas de pitch bend em alta resolução, envelopes de 5 pontos, configurações do FX Rack e metadados de projeto. |
-| **OpenUtau Project** | `.ustx` | Sim | Sim | **Formato moderno do OpenUtau (YAML).** Preserva estrutura multifaixa, cantores atribuídos, expressões dinâmicas, curvas de afinação e parâmetros de respiração/gênero. |
-| **UTAU Sequence Text** | `.ust` | Sim | Sim | **Formato clássico do UTAU.** Arquivo de texto estruturado por seções `[#0000]` contendo notas, letras, andamento (BPM), portamentos (`PBType`, `PBDst`) e envelopes de amplitude. |
-| **Standard MIDI File** | `.mid`, `.midi` | Sim | Sim | **Padrão internacional MIDI.** Importa e exporta notas, tempos métricos, andamento e mensagens de pitch wheel para intercâmbio com DAWs como Reaper, FL Studio, Ableton e Logic Pro. |
-| **UtaFormatix Data** | `.ufdata` | Sim | Sim | **Esquema universal de intercâmbio (JSON).** Exporta notas, tempo e pitch; não armazena FX rack, áudio de arranjo ou metadados específicos do Kamafeu. A exportação informa essas perdas. |
-| **Synthesizer V Project** | `.svp` | Sim | Sim | **Formato de projeto do Synthesizer V (Dreamtonics).** Conversão direta de trilhas melódicas, notas, letras e divisões silábicas. |
-| **VOCALOID Sequence** | `.vsqx` | Sim | Sim | **Formato de sequência XML do VOCALOID (Yamaha).** Converte dados de trilhas de canto (`vocaloidStyleTrack`), notas musicais, letras e curvas de pitch bend. |
-| **Kamafeu Voicebank** | `.kfv` | Sim | Sim | **Pacote de cantor do Kamafeu Studio (ZIP compactado).** Agrupa gravações de áudio WAV, arquivos `oto.ini`, `character.txt`, `prefix.map` e metadados de identificação do banco de voz. |
-
-Os formatos `.aps`, `.ustx`, `.ust`, `.mid`/`.midi` e `.kfv` são os formatos
-mais diretamente integrados ao fluxo do Kamafeu. `.ufdata`, `.svp` e `.vsqx`
-possuem conversores próprios e devem ser tratados como formatos de intercâmbio:
-algumas informações específicas de cada aplicativo podem não ter equivalente no
-modelo interno do Kamafeu e, portanto, podem não sobreviver a uma conversão de
-ida e volta.
-
-## Motores de áudio (Resamplers e Wavtools)
-
-O Kamafeu Studio permite alternar entre o pipeline nativo de processamento e ferramentas clássicas de linha de comando:
-
-### Motores de afinação (Resamplers)
-- **Tainah:** Resampler WORLD integrado ao Kamafeu por uma biblioteca compartilhada sob LGPL-3.0. Estende a sustentação e preserva ataques e caudas conforme os tempos de `oto.ini`, com suporte às flags `g`, `t`, `B` e `H`. Erros de carregamento, análise, síntese ou cobertura são informados sem troca automática para SOLA ou redimensionamento. A biblioteca Tainah 2.1.0 já acompanha os pacotes desktop, então não é preciso instalá-la à parte para usá-la no Kamafeu. O Tainah também pode ser baixado separadamente para testar em outros sintetizadores compatíveis com o protocolo de resampler UTAU. Veja o [repositório do Tainah](https://github.com/studiopomar/Tainah-rt/tree/main) e os [downloads](https://github.com/studiopomar/Tainah-rt/releases/latest). Consulte o [estado auditado dos motores](docs/kfv2/engine-audit.md).
-- **SOLA (Nativo · experimental):** Driver nativo independente e backend explicitamente usado pelo preview KFV 2 atual. A comparação auditiva necessária para escolher um backend de referência ainda não foi concluída.
-- **straycat-rs (UtaUtaUtau):** Motor padrão recomendado para máxima compatibilidade e clareza acústica.
-- **Motores externos:** Suporte transparente a executáveis da comunidade como `Hifisampler`, `macres`, `moresampler`, `OpenMoresampler`, `world4utau`, `TIPS` e `Organum`. Os artefatos de release compilam `straycat-rs` e Organum quando a plataforma permite; o `openmoresampler.exe` versionado do repositório é um artefato separado e só deve ser considerado incluído quando estiver presente no pacote baixado. No macOS e Linux, executáveis Windows dependem do Wine. Consulte os [avisos de terceiros](docs/legal/NOTICE.md).
-
-### Motores de junção e emenda de fonemas (Wavtools)
-- **Andromeda (wavtool alternativo):** Implementação nativa que aplica o envelope UTAU por fonema com curva cosseno. A concatenação/alinhamento de fase é fornecida por outros caminhos do mixer.
-- **wavtool-yawu / wavtool clássico:** Junção e costura de fonemas via linha de comando com suporte a fluxo contínuo por frases.
-
-## Copaiba Voicebank Toolkit (Experimental)
-
-> **Aviso de desenvolvimento:** O Copaiba Toolkit é um utilitário em estágio experimental e não está pronto para uso em produção. Sua interface, estrutura de dados e rotinas de gravação de arquivos ainda passam por alterações frequentes.
-
-O **Copaiba** foi projetado para calibragem, teste e organização de bancos de voz UTAU. Ele pode ser aberto como utilitário independente (`copaiba`) ou acionado a partir de qualquer fonema na régua do Kamafeu para inspeção dos parâmetros da `oto.ini`:
-
-- **Offset:** Início útil da amostra, descartando silêncios ou ruídos mecânicos de captação.
-- **Consonant (Consoante fixa):** Intervalo temporal que não sofre estiramento durante alterações de andamento.
-- **Cutoff:** Ponto de término da amostra. Valores positivos cortam a partir do final do arquivo; valores negativos determinam a extensão a partir do offset.
-- **Preutterance:** Antecipação do ataque consonantal em relação à batida métrica da nota.
-- **Overlap:** Extensão da sobreposição suave com o fonema anterior para evitar descontinuidades.
-
-## Primeiros passos
-
-1. **Obtenha o executável:** Baixe a versão correspondente ao seu sistema operacional na aba de [Releases](https://github.com/studiopomar/kamafeu/releases) ou realize a compilação local.
-2. **Carregue um banco de voz:** Abra a aba de cantores no painel lateral e selecione uma pasta de voicebank contendo arquivos `.wav` e `oto.ini`.
-3. **Crie ou importe sequências:** Desenhe notas com o lápis (`N`) ou importe projetos `.ustx`, `.ust` ou `.mid` pelo menu **Arquivo**.
-4. **Configure a fonética:** Selecione o fonemizador apropriado no menu **Modos Vocais** ou insira aliases manualmente nas notas.
-5. **Modele a afinação:** Utilize a ferramenta de pitch (`P`) para criar curvas de transição, portamentos e vibratos.
-6. **Reproduza e exporte:** Pressione `Espaço` para ouvir a prévia e utilize o menu **Arquivo -> Exportar Áudio** para gerar o arquivo final em WAV ou FLAC.
-
-## Instalação para usuários finais
-
-Os pacotes oficiais são publicados na página de [Releases](https://github.com/studiopomar/kamafeu/releases).
-Cada pacote inclui o editor, o Copaiba e os resamplers externos compilados para a
-plataforma correspondente.
-
-### Windows
-
-1. Baixe o pacote `windows-x64` ou `windows-x86`.
-2. Extraia o `.zip` para uma pasta de sua preferência.
-3. Execute `kamafeu.exe`.
-
-O Windows x64 é a opção recomendada. O pacote não possui instalador tradicional;
-o programa pode ser executado diretamente da pasta extraída.
-
-### macOS
-
-1. Baixe o pacote `macos-arm64` para Apple Silicon ou `macos-intel` para Macs Intel.
-2. Abra o `.dmg` e execute `Kamafeu.app`.
-3. Caso o macOS exiba um aviso de segurança, autorize o aplicativo em **Ajustes do Sistema -> Privacidade e Segurança**.
-
-Os artefatos podem não estar assinados ou notarizados, dependendo da release.
-
-### Linux
-
-1. **Binário portátil (`.tar.gz`)**: baixe o pacote `linux-x64`, extraia o `.tar.gz` e execute `./kamafeu` a partir da pasta extraída.
-2. **Flatpak (bundle `.flatpak`)**: o Kamafeu ainda não está publicado no Flathub (por isso não aparece na busca da loja de aplicativos). Baixe o arquivo `kamafeu-<versão>-linux-x64.flatpak` na página de [Releases](https://github.com/studiopomar/kamafeu/releases) e instale pelo terminal usando `--bundle`:
-
-```bash
-flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user --bundle ./kamafeu-<versão>-linux-x64.flatpak
-flatpak run org.studiopomar.Kamafeu
-```
-
-> **Dica:** usar `--bundle` garante que o `flatpak` interprete o arquivo como pacote binário `.flatpak` (evitando o erro `.flatpakref inválido` caso o sistema tente abri-lo como arquivo de referência).
-
-O pacote `.tar.gz` é distribuído como binário portátil, mas ainda depende das bibliotecas
-gráficas e de áudio indicadas na seção de compilação. Para resamplers Windows,
-instale o Wine antes de abrir o projeto.
-
-### Android
-
-1. Baixe o APK Android ARM64 quando ele estiver anexado à release.
-2. Autorize a instalação de aplicativos externos, se necessário.
-3. Instale o APK e conceda acesso aos arquivos quando solicitado.
-
-O APK é experimental. No Android, os caminhos disponíveis são os nativos
-WORLD e Galapagos; falhas de Tainah retornam erro sem trocar para SOLA. Resamplers externos
-e executáveis Windows não são suportados.
-
-### iOS
-
-Não há pacote oficial para iOS nesta release. A seção de requisitos usa iOS 15.1
-apenas como referência de compatibilidade de aplicativos modernos.
+</details>
 
 ## Dependências em tempo de execução
 
@@ -535,16 +517,14 @@ O Kamafeu Studio conta com infraestrutura baseada em `winit` e `egui`, permitind
 
 ### Compilação para Android
 
-A compilação do APK do Kamafeu utiliza a ferramenta `cargo-apk` e o Android NDK:
+A compilação do APK do Kamafeu utiliza a ferramenta `cargo-apk` e o Android NDK apontando para o crate dedicado `kamafeu-cdylib`:
 
 ```bash
 # Compilar APK em modo release para arquitetura ARM64
-cargo apk build --lib --release --no-default-features --target aarch64-linux-android
+cargo apk build -p kamafeu-cdylib --lib --release --target aarch64-linux-android
 ```
 
-Os binários Android não são publicados pelo workflow desktop; a assinatura exige um keystore configurado conforme [docs/android-signing.md](docs/android-signing.md).
-
-Para instruções detalhadas sobre assinatura criptográfica de APKs e variáveis de ambiente de keystore, consulte [docs/android-signing.md](docs/android-signing.md).
+Os binários Android não são publicados pelo workflow desktop; a assinatura de builds de produção exige um keystore Android configurado no ambiente de build.
 
 ## Especificações técnicas
 
@@ -576,6 +556,14 @@ publicada do Kamafeu Studio.
 Os valores de memória são estimativas operacionais, pois o projeto não impõe um
 limite mínimo de RAM. O espaço indicado não inclui voicebanks, projetos, cache e
 arquivos temporários do usuário.
+
+### Compatibilidade com CPUs `x86_64` antigas
+
+Os binários `x86_64` oficiais são compilados com o alvo `x86-64` genérico e não
+dependem de AVX ou AVX2 (incluindo compatibilidade com CPUs como AMD FX-6300). Não
+compile releases usando `RUSTFLAGS="-C target-cpu=native"`, pois isso pode
+gerar instruções indisponíveis em máquinas mais antigas. No Apple Silicon (`aarch64`),
+os caminhos SIMD utilizam NEON nativamente.
 
 ## Instruções de compilação
 
@@ -673,24 +661,7 @@ Os executáveis gerados estarão localizados em `target/release/`:
 - `kamafeu` (ou `kamafeu.exe` no Windows): Editor principal e sintetizador multifaixa.
 - `copaiba` (ou `copaiba.exe` no Windows): Utilitário de calibração de voicebanks (`oto.ini`).
 
-### Limitações conhecidas da RC
-
-- O aplicativo não instala automaticamente resamplers de terceiros. O pacote oficial inclui apenas os motores externos cuja compilação foi concluída no workflow; outros executáveis devem ser instalados pelo usuário.
-- No macOS, o artefato é um `Kamafeu.app` dentro do `.dmg`, mas assinatura e notarização dependem do processo de distribuição do mantenedor.
-- A qualidade final depende do `oto.ini`, dos WAVs e do resampler/wavtool escolhidos. Um voicebank com aliases ausentes pode exigir correção manual no Copaiba.
-- A reprodução com motores externos no Linux/macOS pode exigir Wine e bibliotecas de áudio/gráficas do sistema.
-- Projetos importados de `.ufdata`, `.svp` e `.vsqx` podem perder recursos específicos do formato original durante a conversão.
-- Voicebanks muito grandes, renderização de várias faixas e uso simultâneo de efeitos podem exceder o limite prático de 2 GB de RAM.
-- No Android, o sandbox impede a execução de resamplers externos e o acesso direto a caminhos tradicionais como `/sdcard/`; use o seletor de arquivos ou pacotes `.kfv`/`.zip`.
-- A interface mobile ainda está em adaptação para toque; mouse, teclado físico e telas maiores oferecem a experiência mais completa.
-- Falhas de áudio podem depender do driver, do dispositivo selecionado, do backend do sistema ou da configuração do Wine.
-- FreeBSD possui instruções de compilação experimentais, mas não possui artefato oficial no workflow de releases.
-
-### Checklist rápido para reportar problemas
-
-Inclua sempre a versão exibida na janela, sistema operacional, resampler, wavtool, voicebank, alias problemático e um projeto mínimo que reproduza o defeito. Para problemas de transição, envie também o WAV renderizado e informe se o cache foi limpo.
-
-Para executar diretamente:
+Para executar diretamente em modo otimizado:
 
 ```bash
 # Executar o editor Kamafeu
@@ -715,9 +686,29 @@ cmake -S native/console_tui -B target/console-tui-build -DCMAKE_BUILD_TYPE=Relea
 cmake --build target/console-tui-build --config Release
 ```
 
+### Limitações conhecidas
+
+- O aplicativo não instala automaticamente resamplers de terceiros. O pacote oficial inclui apenas os motores externos cuja compilação foi concluída no workflow; outros executáveis devem ser instalados pelo usuário.
+- No macOS, o artefato é um `Kamafeu.app` dentro do `.dmg`, mas assinatura e notarização dependem do processo de distribuição do mantenedor.
+- A qualidade final depende do `oto.ini`, dos WAVs e do resampler/wavtool escolhidos. Um voicebank com aliases ausentes pode exigir correção manual no Copaiba.
+- A reprodução com motores externos no Linux/macOS pode exigir Wine e bibliotecas de áudio/gráficas do sistema.
+- Projetos importados de `.ufdata`, `.svp` e `.vsqx` podem perder recursos específicos do formato original durante a conversão.
+- Voicebanks muito grandes, renderização de várias faixas e uso simultâneo de efeitos podem exceder o limite prático de 2 GB de RAM.
+- No Android, o sandbox impede a execução de resamplers externos e o acesso direto a caminhos tradicionais como `/sdcard/`; use o seletor de arquivos ou pacotes `.kfv`/`.zip`.
+- A interface mobile ainda está em adaptação para toque; mouse, teclado físico e telas maiores oferecem a experiência mais completa.
+- Falhas de áudio podem depender do driver, do dispositivo selecionado, do backend do sistema ou da configuração do Wine.
+- FreeBSD possui instruções de compilação experimentais, mas não possui artefato oficial no workflow de releases.
+
+### Checklist rápido para reportar problemas
+
+Inclua sempre a versão exibida na janela, sistema operacional, resampler, wavtool, voicebank, alias problemático e um projeto mínimo que reproduza o defeito. Para problemas de transição, envie também o WAV renderizado e informe se o cache foi limpo.
+
 ## Interface de linha de comando
 
-O Kamafeu Studio disponibiliza comandos via terminal para tarefas em lote e checagem de arquivos:
+O Kamafeu Studio disponibiliza comandos via terminal para tarefas em lote, validação em CI, renderização headless, automação JSONL e servidor MCP.
+
+<details>
+<summary>Ver todos os comandos de linha de comando (voicebanks, benchmark, diff, convert, render, cache e extensões)</summary>
 
 ```bash
 # Exibir lista completa de comandos
@@ -791,10 +782,6 @@ cargo run --release --bin kamafeu -- extensions --verify-wasm "extensions"
 cargo run --release --bin kamafeu -- extensions --verify-wasm \
   --grant-permission read_voicebank "extensions"
 
-O manifesto e o exemplo mínimo de plugin estão em
-[`docs/development/plugin-sdk.md`](docs/development/plugin-sdk.md) e
-[`examples/extensions/minimal`](examples/extensions/minimal).
-
 # Usar saída estruturada em scripts, CI ou outra ferramenta
 cargo run --release --bin kamafeu -- --json validate-voicebank "/caminho/do/voicebank"
 
@@ -804,7 +791,7 @@ cargo run --release --bin kamafeu -- cache-info
 # Remover somente entradas de cache sem uso há mais de 30 dias
 cargo run --release --bin kamafeu -- cache-prune --days 30
 
-# Renderizar um projeto diretamente para áudio WAV
+# Renderizar um projeto diretamente para áudio WAV/FLAC
 cargo run --release --bin kamafeu -- render \
   --voicebank "/caminho/do/voicebank" \
   --input "projeto.aps" \
@@ -812,6 +799,9 @@ cargo run --release --bin kamafeu -- render \
   --sample-rate 44100 \
   --dither
 ```
+
+> [!TIP]
+> O manifesto e o exemplo mínimo de plugin estão em [`docs/development/plugin-sdk.md`](docs/development/plugin-sdk.md) e [`examples/extensions/minimal`](examples/extensions/minimal).
 
 `render` e `project-info` aceitam `.aps`, `.ust`, `.ustx`, `.mid`, `.midi`,
 `.vsqx`, `.svp`, `.ufdata` e JSON do Kamafeu. Os três últimos são formatos de
@@ -839,6 +829,8 @@ Os comandos de inspeção (`voicebank-info`, `voicebanks`, `validate-voicebank`,
 um documento JSON e `validate-voicebank` continua retornando status diferente de
 zero quando encontrar problemas, o que o torna adequado para CI.
 
+</details>
+
 ### Modelos neurais
 
 A integração de modelos neurais acústicos e vocoders em Rust ainda é
@@ -858,6 +850,9 @@ uma resposta JSON por linha. As operações disponíveis são `project_info`,
 `diff` recebe `before` e `after`, retorna os mesmos dados semânticos da CLI e
 não modifica nenhum dos projetos. O servidor MCP oferece a mesma operação por
 meio da ferramenta `kamafeu_diff`.
+
+<details>
+<summary>Ver exemplos de requisições JSON Lines (<code>kamafeu automation</code>)</summary>
 
 ```json
 {"command":"project_info","path":"musica.ustx"}
@@ -879,14 +874,19 @@ meio da ferramenta `kamafeu_diff`.
 {"command":"extensions","path":"extensions","verify_wasm":true}
 ```
 
+</details>
+
 Ele não abre porta de rede nem executa extensões. Um adaptador MCP ou outra
 integração pode iniciar esse processo e falar pelo fluxo padrão, mantendo as
 permissões de arquivos sob controle de quem o invoca.
 
 Para clientes que já falam [Model Context Protocol](https://modelcontextprotocol.io/),
-use `kamafeu mcp`. O servidor MCP local anuncia ferramentas para criar e editar
-projetos, renderizar, validar cantores, gerir cache e verificar extensões. Ele
-usa o mesmo `stdin`/`stdout` e não abre portas de rede.
+use `kamafeu mcp` (ou `kamafeu mcp --workspace-root "/caminho/do/projeto"` para confinar
+todas as leituras e escritas a um diretório específico, bloqueando escapes por symlinks).
+O servidor MCP local anuncia ferramentas para criar e editar projetos, renderizar, validar
+cantores, gerir cache e inspecionar/invocar extensões (`kamafeu_extensions_list` somente
+leitura e `kamafeu_extensions_invoke` para execução explícita). Ele usa `stdin`/`stdout`,
+executa tarefas pesadas em `spawn_blocking` e não abre portas de rede.
 
 ## Extensões
 
@@ -927,6 +927,19 @@ Os formatos incluídos no aplicativo já usam o mesmo registro de adaptadores de
 precisa alterar o CLI: ele se registra com suas extensões de arquivo e fornece
 as operações de leitura e gravação para o modelo `UProject`.
 
+## Auditoria de renders
+
+Exportações headless geram um sidecar JSON ao lado do áudio (`*.kamafeu.json`).
+Além dos hashes de projeto, voicebank e artefatos, o campo
+`timing_diagnostics` registra por fonema os valores de `oto.ini`, overrides,
+preutterance, overlap e `tail_intrude`. Durante a execução, os mesmos registros
+aparecem como linhas `[Timing]` no fluxo de progresso; ferramentas podem
+filtrá-las sem interpretar mensagens humanas. O render também emite uma linha
+`boundary-rms` por fonema, com RMS de janelas de 10 ms no início e no fim do
+áudio já processado pelo wavtool. Esses valores são diagnósticos: não alteram
+ganho, envelope ou o resultado exportado.
+O contrato completo está em [`docs/architecture/render-provenance.md`](docs/architecture/render-provenance.md).
+
 ## Diagnóstico de playback progressivo
 
 O playback progressivo possui scheduler independente da interface. Para
@@ -949,16 +962,23 @@ definidas.
 
 No macOS, utilize a tecla `Cmd` no lugar de `Ctrl`.
 
+<details>
+<summary>Expandir tabela completa de atalhos (ferramentas, transporte, edição de notas, snap e janelas)</summary>
+
 ### Ferramentas de edição
 
 | Tecla / Atalho | Ferramenta / Ação |
 | --- | --- |
 | `V` ou `1` | Ferramenta Ponteiro (seleção, movimentação e redimensionamento) |
 | `N` ou `2` | Ferramenta Lápis (inserção e desenho contínuo de notas) |
-| `P` ou `3` | Ferramenta Pitch (desenho livre, reta, vibrato e suavizador) |
+| `B` ou `3` | Ferramenta Pincel contínuo quantizado |
+| `P` ou `4` | Ferramenta Pitch (desenho livre, reta, vibrato e suavizador) |
 | `Shift + P` | Alternar submodo de desenho de pitch (Livre, Reta, Vibrato, Suave) |
-| `C` ou `4` | Ferramenta de corte e divisão de notas |
-| `E` ou `5` | Ferramenta Borracha (exclusão de notas) |
+| `C` ou `5` | Ferramenta de corte e divisão de notas |
+| `E` ou `6` | Ferramenta Borracha (exclusão de notas) |
+| `D` ou `7` | Ferramenta de Anotações na grade |
+| `8` | Carimbo de acordes |
+| `9` | Audição de altura |
 | `Duplo-clique` / `Shift + Clique` na curva | Adicionar novo ponto de ancoragem no pitch |
 | `Alt + Clique` / `Clique Direito` na âncora | Deletar ponto de ancoragem específico da curva |
 
@@ -1024,47 +1044,41 @@ ferramentas, úteis para fraseados e ritmos não binários.
 | `F1` / `Cmd + ?` | Abrir guia interativo de teclas de atalho |
 | `F11` | Alternar modo de tela cheia |
 
-## Auditoria de renders
-
-Exportações headless geram um sidecar JSON ao lado do áudio (`*.kamafeu.json`).
-Além dos hashes de projeto, voicebank e artefatos, o campo
-`timing_diagnostics` registra por fonema os valores de `oto.ini`, overrides,
-preutterance, overlap e `tail_intrude`. Durante a execução, os mesmos registros
-aparecem como linhas `[Timing]` no fluxo de progresso; ferramentas podem
-filtrá-las sem interpretar mensagens humanas. O render também emite uma linha
-`boundary-rms` por fonema, com RMS de janelas de 10 ms no início e no fim do
-áudio já processado pelo wavtool. Esses valores são diagnósticos: não alteram
-ganho, envelope ou o resultado exportado.
-O contrato completo está em [`docs/architecture/render-provenance.md`](docs/architecture/render-provenance.md).
+</details>
 
 ## Estrutura do código-fonte
 
 ```text
 kamafeu/
-├── assets/             # Ícones, fontes (Outfit), imagens e identidade visual
-├── docs/               # Documentação técnica e guias de build/assinatura
-├── resamplers/         # Binários de resamplers externos e scripts de integração
-├── wavtools/           # Utilitários externos de junção e emenda de fatias (Wavtool)
-├── tests/              # Suíte de testes unitários e de integração
+├── assets/                 # Ícones, fontes, imagens e identidade visual
+├── crates/                 # Workspace modular em Rust
+│   ├── kamafeu-model/      # Modelo de dados (UProject, UNote, SharedVec, pitch, envelopes, diff, diagnósticos)
+│   ├── kamafeu-formats/    # Parsers, conversores e escrita atômica (.aps, .ustx, .ust, .mid, .ufdata, .svp, .vsqx)
+│   └── kamafeu-cdylib/     # Alvo cdylib dedicado para empacotamento Android e WebAssembly (wasm32)
+├── docs/                   # Documentação técnica, contratos, auditorias e guias
+├── native/                 # Motores nativos C++ (Tainah WORLD + patches) e console FTXUI
+├── resamplers/             # Binários de resamplers externos e scripts de integração
+├── wavtools/               # Utilitários de junção e emenda de fatias (Andromeda, Galapagos, yawu)
+├── tests/                  # Suíte de testes de integração e contratos de motor
 └── src/
-    ├── main.rs         # Ponto de entrada CLI, despachante de comandos e inicialização gráfica
-    ├── lib.rs          # Exportação pública da biblioteca e módulos centrais
-    ├── config.rs       # Preferências do usuário, caminhos de motores e persistência JSON
-    ├── discord_rpc.rs  # Integração com Discord Rich Presence para status de edição
-    ├── copaiba_bridge.rs # Ponte de integração entre o editor Kamafeu e o toolkit Copaiba
-    ├── dialogs.rs      # Gerenciador unificado de caixas de diálogo e mensagens modais
+    ├── main.rs             # Ponto de entrada CLI, servidor MCP e inicialização gráfica
+    ├── lib.rs              # Exportação pública da biblioteca e reexports do workspace
+    ├── config.rs           # Preferências do usuário, caminhos de motores e persistência JSON
+    ├── discord_rpc.rs      # Integração com Discord Rich Presence para status de edição
+    ├── copaiba_bridge.rs   # Ponte de integração entre o editor Kamafeu e o toolkit Copaiba
+    ├── dialogs.rs          # Gerenciador unificado de caixas de diálogo e mensagens modais
     │
-    ├── audio/          # Motor de áudio (Rodio/CoreAudio/ALSA), metrônomo e rack FX (EQ, Reverb, Comp)
-    ├── bin/            # Ferramentas autônomas (Copaiba e utilitários de áudio)
-    ├── copaiba/        # Calibrador interativo de oto.ini, visualizador de onda e empacotador de voicebanks
-    ├── drivers/        # Drivers de resamplers (WORLD, SOLA, externos/Wine) e wavtools
-    ├── dsp/            # Processamento digital: WORLD, SOLA, análise, pitch e envelopes UTAU
-    ├── formats/        # Parsers e conversores universais (.aps, .ustx, .ust, .mid, .ufdata, .svp, .vsqx, .kfv)
-    ├── gui/            # Interface egui: piano roll, RADAR, arranjo multifaixa, inspetor e diálogos
-    ├── oto/            # Leitura/escrita de oto.ini (UTF-8/Shift-JIS), prefix.map e scanner de cantores
-    ├── phonemizer/     # Motores fonéticos (Japonês CV/VCV/CVVC, Português BRAPA VCCV/G2P, Inglês VCCV)
-    ├── project/        # Modelagem de dados: faixas, notas, curvas de pitch, envelopes e histórico (Undo/Redo)
-    └── renderer/       # Pipeline multithread (Rayon), síntese paralela, alinhamento de fase e mixagem de faixas
+    ├── audio/              # Motor de áudio (Rodio/CoreAudio/ALSA/WebAudio), playback progressivo e rack FX
+    ├── bin/                # Ferramentas autônomas (Copaiba, benchmarks e utilitários de áudio)
+    ├── cli/                # Automação JSONL, servidor MCP e comandos headless
+    ├── copaiba/            # Calibrador interativo de oto.ini, visualizador de onda e empacotador de voicebanks
+    ├── drivers/            # Drivers de resamplers (Tainah WORLD, SOLA, externos/Wine) e wavtools
+    ├── dsp/                # Processamento digital: WORLD, SOLA, análise, AutoPitch ONNX e envelopes UTAU
+    ├── extensions/         # Registro de extensões e runtime WASM em sandbox
+    ├── gui/                # Interface egui modular: piano roll, toolbar/, editor_panels/, arrangement/, unified_panel/
+    ├── oto/                # Leitura/escrita de oto.ini (UTF-8/Shift-JIS), prefix.map e scanner de cantores
+    ├── phonemizer/         # Motores fonéticos (Japonês CV/VCV/CVVC, Português BRAPA VCCV/G2P, Inglês VCCV)
+    └── renderer/           # Pipeline multithread (Rayon), SIMD (SSE2/NEON), alinhamento de fase e mixagem
 ```
 
 Para a descrição dos arquivos centrais, do fluxo entre camadas e dos novos
@@ -1098,9 +1112,3 @@ pastas correspondentes.
   detalhadas em [NOTICE.md](docs/legal/NOTICE.md).
 
 Desenvolvido pelo **Studio Pomar**.
-### Compatibilidade com CPUs x86_64 antigas
-
-Os binários x86_64 oficiais são compilados com o alvo `x86-64` genérico e não
-dependem de AVX ou AVX2. Isso inclui compatibilidade com o AMD FX-6300. Não
-compile releases usando `RUSTFLAGS="-C target-cpu=native"`, pois isso pode
-gerar instruções que não existem nessa CPU.
