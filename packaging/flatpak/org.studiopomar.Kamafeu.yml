@@ -16,11 +16,13 @@ modules:
     build-commands:
       - install -Dm755 target/release/kamafeu /app/bin/kamafeu
       - install -Dm755 target/console-tui-build/bin/Release/kamafeu-tui /app/bin/kamafeu-tui
-      - install -Dm755 target/release/copaiba /app/bin/copaiba
+      - if [ -f target/release/copaiba ]; then install -Dm755 target/release/copaiba /app/bin/copaiba; fi
       - install -Dm755 target/tainah-package/libtainah_motor.so.1 /app/lib/kamafeu/libtainah_motor.so.1
       - install -Dm644 target/tainah-package/licenca-da-base-LGPL-3.0.txt /app/share/licenses/kamafeu/licenca-da-base-LGPL-3.0.txt
       - install -Dm644 packaging/kamafeu.desktop /app/share/applications/org.studiopomar.Kamafeu.desktop
-      - install -Dm644 assets/icon.png /app/share/icons/hicolor/256x256/apps/kamafeu.png
+      - sed -i 's/^Icon=kamafeu$/Icon=org.studiopomar.Kamafeu/' /app/share/applications/org.studiopomar.Kamafeu.desktop
+      - install -Dm644 assets/icon.png /app/share/icons/hicolor/256x256/apps/org.studiopomar.Kamafeu.png
+      - install -Dm644 packaging/flatpak/org.studiopomar.Kamafeu.metainfo.xml /app/share/metainfo/org.studiopomar.Kamafeu.metainfo.xml
     sources:
       - type: dir
         path: .

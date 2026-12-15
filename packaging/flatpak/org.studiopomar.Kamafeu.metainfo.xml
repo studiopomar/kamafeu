@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.studiopomar.Kamafeu</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Kamafeu Studio</name>
+  <summary>Editor e sintetizador vocal baseado em amostragem e splicing (UTAU)</summary>
+  <developer id="org.studiopomar">
+    <name>Studio Pomar</name>
+  </developer>
+  <description>
+    <p>
+      O Kamafeu Studio é um ambiente completo de composição, edição e síntese de canto voltado para o ecossistema UTAU e OpenUtau.
+    </p>
+    <p>
+      Combina piano roll de alta precisão, modelagem contínua de afinação, ajustes fonéticos detalhados e pipeline de áudio multithread, com suporte a motores nativos em Rust e executáveis externos da comunidade.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.studiopomar.Kamafeu.desktop</launchable>
+  <url type="homepage">https://github.com/studiopomar/kamafeu</url>
+  <url type="bugtracker">https://github.com/studiopomar/kamafeu/issues</url>
+  <url type="vcs-browser">https://github.com/studiopomar/kamafeu</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Midi</category>
+    <category>Music</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="4.0.0" date="2026-12-14">
+      <description>
+        <p>Série 4.0.0 (Disco): modularização da interface, novos recursos de DSP e correções de empacotamento Flatpak.</p>
+      </description>
+    </release>
+    <release version="3.1.6" date="2026-11-10">
+      <description>
+        <p>Pre-release 3.1.6.</p>
+      </description>
+    </release>
+  </releases>
+</component>

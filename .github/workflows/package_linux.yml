@@ -31,7 +31,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.99.1
+          toolchain: stable
 
       - name: Build binaries
         run: cargo build --release --bins --locked
@@ -61,7 +61,7 @@ jobs:
             AppDir/usr/share/icons/hicolor/256x256/apps
           cp target/release/kamafeu AppDir/usr/bin/
           cp target/console-tui-build/bin/Release/kamafeu-tui AppDir/usr/bin/
-          cp target/release/copaiba AppDir/usr/bin/
+          [ -f target/release/copaiba ] && cp target/release/copaiba AppDir/usr/bin/ || true
           cp target/tainah-package/libtainah_motor.so.1 AppDir/usr/lib/kamafeu/
           cp target/tainah-package/licenca-da-base-LGPL-3.0.txt AppDir/usr/share/licenses/kamafeu/
           cp packaging/kamafeu.desktop AppDir/usr/share/applications/
@@ -76,12 +76,13 @@ jobs:
       - name: Build Flatpak
         continue-on-error: true
         run: |
-          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
           cp packaging/flatpak/org.studiopomar.Kamafeu.yml flatpak-manifest.yml
           flatpak-builder --user --disable-rofiles-fuse --force-clean \
             --repo=flatpak-repo flatpak-build flatpak-manifest.yml
-          flatpak build-bundle flatpak-repo "dist/kamafeu-${GITHUB_REF_NAME}-linux-x64.flatpak" \
+          flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+            flatpak-repo "dist/kamafeu-${GITHUB_REF_NAME}-linux-x64.flatpak" \
             org.studiopomar.Kamafeu
 
       - name: Upload package artifacts

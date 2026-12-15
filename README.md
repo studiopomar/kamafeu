@@ -442,11 +442,18 @@ Os artefatos podem não estar assinados ou notarizados, dependendo da release.
 
 ### Linux
 
-1. Baixe o pacote `linux-x64`.
-2. Extraia o `.tar.gz`.
-3. Execute `./kamafeu` a partir da pasta extraída.
+1. **Binário portátil (`.tar.gz`)**: baixe o pacote `linux-x64`, extraia o `.tar.gz` e execute `./kamafeu` a partir da pasta extraída.
+2. **Flatpak (bundle `.flatpak`)**: o Kamafeu ainda não está publicado no Flathub (por isso não aparece na busca da loja de aplicativos). Baixe o arquivo `kamafeu-<versão>-linux-x64.flatpak` na página de [Releases](https://github.com/studiopomar/kamafeu/releases) e instale pelo terminal usando `--bundle`:
 
-O pacote é distribuído como binário portátil, mas ainda depende das bibliotecas
+```bash
+flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user --bundle ./kamafeu-<versão>-linux-x64.flatpak
+flatpak run org.studiopomar.Kamafeu
+```
+
+> **Dica:** usar `--bundle` garante que o `flatpak` interprete o arquivo como pacote binário `.flatpak` (evitando o erro `.flatpakref inválido` caso o sistema tente abri-lo como arquivo de referência).
+
+O pacote `.tar.gz` é distribuído como binário portátil, mas ainda depende das bibliotecas
 gráficas e de áudio indicadas na seção de compilação. Para resamplers Windows,
 instale o Wine antes de abrir o projeto.
 
