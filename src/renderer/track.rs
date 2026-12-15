@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
 use self::phone_result::PhoneResult;

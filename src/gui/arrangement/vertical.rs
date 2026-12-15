@@ -1,37 +1,23 @@
 use super::*;
 use eframe::egui::{Color32, RichText, Rounding};
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_arrangement_view(
-    ui: &mut egui::Ui,
-    theme: &ThemeConfig,
-    tracks: &mut Vec<UTrack>,
-    parts: &mut Vec<UVoicePart>,
-    waves: &mut Vec<UWavePart>,
-    active: &mut usize,
-    playhead: &mut f64,
-    zoom: &mut f32,
-    bpm: f64,
-    scroll_x: &mut f32,
-    scroll_y: &mut f32,
-    manual: &mut bool,
-    drag: &mut Option<usize>,
-    meters: &mut Vec<ArrangementMeterState>,
-    playing: bool,
-    fx: &mut crate::gui::fx_rack_dialog::FxRackDialogState,
-    lang: crate::config::AppLanguage,
-    master: &mut crate::audio::FxRackConfig,
-    available_singers: &[crate::oto::SingerInfo],
-    singer_to_activate: &mut Option<(usize, String, Option<std::path::PathBuf>)>,
-) -> bool {
+pub fn draw_arrangement_view(ui: &mut egui::Ui, ctx: &mut ArrangementContext<'_>) -> bool {
     let mut changed = false;
-    meters.resize(tracks.len(), ArrangementMeterState::default());
+    let mut add_vocal_track_clicked = false;
+    ctx.track_meters
+        .resize(ctx.tracks.len(), ArrangementMeterState::default());
 
     let show_track_mixer_id = ui.id().with("arrangement_show_track_mixer");
     let mut show_track_mixer = ui.ctx().data_mut(|d| {
         d.get_persisted::<bool>(show_track_mixer_id)
             .unwrap_or(false)
     });
+
+    let theme = ctx.theme;
+    let lang = ctx.lang;
+    let bpm = ctx.bpm;
+    let playing = ctx.is_playing;
+    let available_singers = ctx.available_singers;
 
     ui.horizontal(|ui| {
         ui.heading(
@@ -42,26 +28,21 @@ pub fn draw_arrangement_view(
         );
 
         if ui
-            .button(RichText::new("+ Faixa").size(10.0).strong())
+            .button(
+                RichText::new(lang.tr("+ Faixa", "+ Track"))
+                    .size(10.0)
+                    .strong(),
+            )
             .on_hover_text(lang.tr("Nova faixa", "New track"))
             .clicked()
         {
-            tracks.push(UTrack {
-                name: format!("Track {}", tracks.len() + 1),
-                ..Default::default()
-            });
-            *active = tracks.len() - 1;
-            let mut part = UVoicePart::new(format!("Parte vocal {}", tracks.len()), *active);
-            part.position_ms = *playhead;
-            part.duration_ms = 30_000.0;
-            parts.push(part);
-            changed = true;
+            add_vocal_track_clicked = true;
         }
 
-        let badge_text = if tracks.len() == 1 {
+        let badge_text = if ctx.tracks.len() == 1 {
             lang.tr("1 faixa", "1 track").to_string()
         } else {
-            format!("{} {}", tracks.len(), lang.tr("faixas", "tracks"))
+            format!("{} {}", ctx.tracks.len(), lang.tr("faixas", "tracks"))
         };
         let (badge_rect, _) = ui.allocate_exact_size(
             Vec2::new(badge_text.len() as f32 * 6.0 + 12.0, 16.0),
@@ -78,8 +59,6 @@ pub fn draw_arrangement_view(
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let _ = manual;
-
             if ui
                 .button(RichText::new(lang.tr("FX Master", "Master FX")).size(10.0))
                 .on_hover_text(lang.tr(
@@ -88,8 +67,8 @@ pub fn draw_arrangement_view(
                 ))
                 .clicked()
             {
-                fx.target_track = None;
-                fx.is_open = true;
+                ctx.fx_rack_dialog_state.target_track = None;
+                ctx.fx_rack_dialog_state.is_open = true;
             }
 
             let mixer_btn = ui
@@ -108,6 +87,25 @@ pub fn draw_arrangement_view(
             }
         });
     });
+    if add_vocal_track_clicked {
+        ctx.add_vocal_track();
+        changed = true;
+    }
+    let tracks = &mut *ctx.tracks;
+    let parts = &mut *ctx.parts;
+    let waves = &mut *ctx.wave_parts;
+    let active = &mut *ctx.active_track_index;
+    let active_part_index = &mut *ctx.active_part_index;
+    let playhead = &mut *ctx.playhead_ms;
+    let zoom = &mut *ctx.px_per_ms;
+    let scroll_x = &mut *ctx.horizontal_scroll_offset;
+    let scroll_y = &mut *ctx.vertical_scroll_offset;
+    let manual = &mut *ctx.horizontal_follow_user_override;
+    let drag = &mut *ctx.drag_track;
+    let meters = &mut *ctx.track_meters;
+    let fx = &mut *ctx.fx_rack_dialog_state;
+    let master = &mut *ctx.master_fx;
+    let singer_to_activate = &mut *ctx.singer_to_activate;
     meters.resize(tracks.len(), ArrangementMeterState::default());
     let widths_id = ui.id().with("track_column_widths");
     let default_width =
@@ -186,7 +184,7 @@ pub fn draw_arrangement_view(
     if overflow > 0.0 {
         if ui
             .add(egui::Slider::new(scroll_x, 0.0..=overflow).show_value(false))
-            .on_hover_text("Faixas / Tracks")
+            .on_hover_text(lang.tr("Faixas", "Tracks"))
             .changed()
         {
             *manual = true;
@@ -306,13 +304,13 @@ pub fn draw_arrangement_view(
     let mut duplicate_track = None;
     let mut reorder = None;
     let track_count = tracks.len();
-    for (i, track) in tracks.iter_mut().enumerate() {
+    for i in 0..track_count {
         let width = widths[i];
         let x = timeline.left() + offsets[i] - *scroll_x;
         if x + width < timeline.left() || x > area.right() {
             continue;
         }
-        let track_color = track_color(track, i, theme);
+        let track_color = track_color(&tracks[i], i, theme);
         let header = Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(width, 64.0));
         let header_inner = header.shrink(1.5);
         let is_selected = *active == i;
@@ -403,10 +401,10 @@ pub fn draw_arrangement_view(
                     theme.bg_canvas_c32()
                 },
             );
-            let initial = if track.singer.is_empty() {
+            let initial = if tracks[i].singer.is_empty() {
                 "🎤".to_string()
             } else {
-                track
+                tracks[i]
                     .singer
                     .chars()
                     .next()
@@ -463,11 +461,15 @@ pub fn draw_arrangement_view(
             );
 
             if renaming {
+                let mut name_buf = tracks[i].name.clone();
                 let r = ui.add_sized(
                     [ui.available_width(), 16.0],
-                    egui::TextEdit::singleline(&mut track.name),
+                    egui::TextEdit::singleline(&mut name_buf),
                 );
-                changed |= r.changed();
+                if r.changed() {
+                    tracks[i].name = name_buf;
+                    changed = true;
+                }
                 if !r.has_focus() && !r.lost_focus() {
                     r.request_focus();
                 }
@@ -478,18 +480,19 @@ pub fn draw_arrangement_view(
                 let r = ui
                     .add(
                         egui::Label::new(
-                            egui::RichText::new(&track.name).strong().size(11.0).color(
-                                if is_selected {
+                            egui::RichText::new(&tracks[i].name)
+                                .strong()
+                                .size(11.0)
+                                .color(if is_selected {
                                     Color32::WHITE
                                 } else {
                                     theme.text_primary_c32()
-                                },
-                            ),
+                                }),
                         )
                         .truncate()
                         .sense(egui::Sense::click()),
                     )
-                    .on_hover_text(&track.name);
+                    .on_hover_text(&tracks[i].name);
                 if r.clicked() {
                     *active = i;
                 }
@@ -498,7 +501,7 @@ pub fn draw_arrangement_view(
                 }
                 r.context_menu(|ui| {
                     ui.label(
-                        RichText::new(&track.name)
+                        RichText::new(&tracks[i].name)
                             .strong()
                             .color(theme.text_primary_c32()),
                     );
@@ -513,7 +516,7 @@ pub fn draw_arrangement_view(
                     if !available_singers.is_empty() {
                         ui.menu_button(lang.tr("Mudar cantor", "Change singer"), |ui| {
                             for s in available_singers {
-                                let is_curr = &track.singer == &s.name;
+                                let is_curr = tracks[i].singer == s.name;
                                 let label = if !s.author.is_empty() {
                                     format!("{} ({})", s.name, s.author)
                                 } else {
@@ -521,8 +524,8 @@ pub fn draw_arrangement_view(
                                 };
                                 if ui.selectable_label(is_curr, label).clicked() {
                                     *active = i;
-                                    track.singer = s.name.clone();
-                                    track.voicebank_path = Some(s.path.display().to_string());
+                                    tracks[i].singer = s.name.clone();
+                                    tracks[i].voicebank_path = Some(s.path.display().to_string());
                                     *singer_to_activate =
                                         Some((i, s.name.clone(), Some(s.path.clone())));
                                     changed = true;
@@ -532,7 +535,9 @@ pub fn draw_arrangement_view(
                         });
                     }
                     ui.menu_button(lang.tr("Cor da faixa", "Track color"), |ui| {
-                        if draw_color_palette(ui, &mut track.color_rgb) {
+                        let mut color_buf = tracks[i].color_rgb;
+                        if draw_color_palette(ui, &mut color_buf, lang) {
+                            tracks[i].color_rgb = color_buf;
                             changed = true;
                             ui.close_menu();
                         }
@@ -552,9 +557,10 @@ pub fn draw_arrangement_view(
                         duplicate_track = Some(i);
                         ui.close_menu();
                     }
-                    if ui
-                        .button(lang.tr("Excluir faixa", "Delete track"))
-                        .clicked()
+                    if track_count > 1
+                        && ui
+                            .button(lang.tr("Excluir faixa", "Delete track"))
+                            .clicked()
                     {
                         delete_track = Some(i);
                         ui.close_menu();
@@ -565,15 +571,15 @@ pub fn draw_arrangement_view(
 
         // Linha 2: Cantor / Voicebank com Seletor Rápido
         child.horizontal(|ui| {
-            let singer_label = if track.singer.is_empty() {
+            let singer_label = if tracks[i].singer.is_empty() {
                 lang.tr("Sem cantor ▾", "No singer ▾").to_string()
             } else {
-                format!("🎤 {} ▾", track.singer)
+                format!("🎤 {} ▾", tracks[i].singer)
             };
             let mb = ui.menu_button(
                 egui::RichText::new(singer_label)
                     .size(9.5)
-                    .color(if track.singer.is_empty() {
+                    .color(if tracks[i].singer.is_empty() {
                         theme.text_muted_c32()
                     } else {
                         theme.text_primary_c32()
@@ -607,7 +613,7 @@ pub fn draw_arrangement_view(
                                 {
                                     continue;
                                 }
-                                let is_curr = &track.singer == &s.name;
+                                let is_curr = tracks[i].singer == s.name;
                                 let label_text = if !s.author.is_empty() {
                                     format!("{} ({})", s.name, s.author)
                                 } else if !s.voice_type.is_empty() {
@@ -617,8 +623,8 @@ pub fn draw_arrangement_view(
                                 };
                                 if ui.selectable_label(is_curr, label_text).clicked() {
                                     *active = i;
-                                    track.singer = s.name.clone();
-                                    track.voicebank_path = Some(s.path.display().to_string());
+                                    tracks[i].singer = s.name.clone();
+                                    tracks[i].voicebank_path = Some(s.path.display().to_string());
                                     *singer_to_activate =
                                         Some((i, s.name.clone(), Some(s.path.clone())));
                                     changed = true;
@@ -639,10 +645,10 @@ pub fn draw_arrangement_view(
             let (m_rect, m_resp) =
                 ui.allocate_exact_size(Vec2::new(18.0, 15.0), egui::Sense::click());
             if m_resp.clicked() {
-                track.mute = !track.mute;
+                tracks[i].mute = !tracks[i].mute;
                 changed = true;
             }
-            let (m_bg, m_fg) = if track.mute {
+            let (m_bg, m_fg) = if tracks[i].mute {
                 (Color32::from_rgb(215, 55, 55), Color32::WHITE)
             } else {
                 (theme.bg_canvas_c32(), theme.text_muted_c32())
@@ -660,10 +666,10 @@ pub fn draw_arrangement_view(
             let (s_rect, s_resp) =
                 ui.allocate_exact_size(Vec2::new(18.0, 15.0), egui::Sense::click());
             if s_resp.clicked() {
-                track.solo = !track.solo;
+                tracks[i].solo = !tracks[i].solo;
                 changed = true;
             }
-            let (s_bg, s_fg) = if track.solo {
+            let (s_bg, s_fg) = if tracks[i].solo {
                 (
                     Color32::from_rgb(235, 185, 45),
                     Color32::from_rgb(20, 20, 20),
@@ -680,7 +686,7 @@ pub fn draw_arrangement_view(
                 s_fg,
             );
 
-            let has_fx = track.fx_rack.is_some();
+            let has_fx = tracks[i].fx_rack.is_some();
             let (fx_bg, fx_fg) = if has_fx {
                 (Color32::from_rgb(60, 140, 215), Color32::WHITE)
             } else {
@@ -713,7 +719,7 @@ pub fn draw_arrangement_view(
                         .sense(egui::Sense::drag()),
                 )
                 .on_hover_cursor(egui::CursorIcon::Grab)
-                .on_hover_text("Arrastar para reordenar / Drag to reorder");
+                .on_hover_text(lang.tr("Arrastar para reordenar", "Drag to reorder"));
             if r.drag_started() {
                 *drag = Some(i);
             }
@@ -825,7 +831,10 @@ pub fn draw_arrangement_view(
                 Rounding::same(4.0),
                 Stroke::new(1.5_f32, theme.accent_c32()),
             );
-            let tname = tracks.get(from).map(|t| t.name.as_str()).unwrap_or("Faixa");
+            let tname = tracks
+                .get(from)
+                .map(|t| t.name.as_str())
+                .unwrap_or(lang.tr("Faixa", "Track"));
             painter.text(
                 ghost_rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -838,17 +847,19 @@ pub fn draw_arrangement_view(
     let mut delete_voice = None;
     let mut duplicate_voice = None;
     let mut split_voice = None;
-    for (i, part) in parts.iter_mut().enumerate() {
+    for i in 0..parts.len() {
+        let part_track_index = parts[i].track_index;
+        let part_position_ms = parts[i].position_ms;
         let width = widths
-            .get(part.track_index)
+            .get(part_track_index)
             .copied()
             .unwrap_or(default_width);
-        let duration = part.effective_duration_ms();
+        let duration = parts[i].effective_duration_ms();
         let rect = Rect::from_min_size(
             Pos2::new(
-                timeline.left() + offsets.get(part.track_index).copied().unwrap_or(0.0) - *scroll_x
+                timeline.left() + offsets.get(part_track_index).copied().unwrap_or(0.0) - *scroll_x
                     + 3.0,
-                timeline.top() + part.position_ms as f32 * *zoom - *scroll_y,
+                timeline.top() + part_position_ms as f32 * *zoom - *scroll_y,
             ),
             Vec2::new(width - 6.0, (duration as f32 * *zoom).max(18.0)),
         );
@@ -858,10 +869,10 @@ pub fn draw_arrangement_view(
 
         let p = painter.with_clip_rect(timeline);
         let track_color = tracks
-            .get(part.track_index)
-            .map(|t| track_color(t, part.track_index, theme))
-            .unwrap_or_else(|| track_accent_color(part.track_index, theme));
-        let is_part_selected = *active == part.track_index;
+            .get(part_track_index)
+            .map(|t| track_color(t, part_track_index, theme))
+            .unwrap_or_else(|| track_accent_color(part_track_index, theme));
+        let is_part_selected = *active == part_track_index;
         let clip_bg = if is_part_selected {
             track_color.gamma_multiply(0.28)
         } else {
@@ -893,7 +904,7 @@ pub fn draw_arrangement_view(
             },
             track_color.gamma_multiply(0.60),
         );
-        let title_label = format!("🎵 {}", part.name);
+        let title_label = format!("🎵 {}", parts[i].name);
         p.text(
             Pos2::new(clip_hdr_rect.left() + 5.0, clip_hdr_rect.center().y),
             egui::Align2::LEFT_CENTER,
@@ -921,7 +932,7 @@ pub fn draw_arrangement_view(
 
         // Mini piano roll com mini notas em blocos arredondados
         let note_w = (rect.width() / 42.0).clamp(3.5, 7.0);
-        for n in &part.notes {
+        for n in &parts[i].notes {
             let nx =
                 rect.left() + 6.0 + (n.midi_key() as f32 / 127.0) * (rect.width() - 12.0).max(1.0);
             let y = rect.top() + 18.0 + n.position_ms as f32 * *zoom;
@@ -963,17 +974,17 @@ pub fn draw_arrangement_view(
         p.rect_filled(grip_rect, Rounding::same(1.5), grip_color);
 
         if bottom_resp.double_clicked() {
-            part.duration_ms = 0.0;
+            parts[i].duration_ms = 0.0;
             changed = true;
         } else if bottom_resp.dragged() {
             let delta_y = bottom_resp.drag_delta().y;
             let delta_ms = delta_y as f64 / *zoom as f64;
-            let notes_end = part
+            let notes_end = parts[i]
                 .notes
                 .iter()
                 .map(|n| n.position_ms + n.duration_ms)
                 .fold(500.0, f64::max);
-            part.duration_ms = (part.effective_duration_ms() + delta_ms)
+            parts[i].duration_ms = (parts[i].effective_duration_ms() + delta_ms)
                 .max(notes_end)
                 .max(500.0);
             changed = true;
@@ -991,25 +1002,26 @@ pub fn draw_arrangement_view(
         );
 
         if r.clicked() {
-            *active = part.track_index;
+            *active = parts[i].track_index;
+            *active_part_index = Some(i);
         }
         let acc_id = ui.id().with(("voice_drag_accum", i));
         if r.drag_started() {
             ui.ctx()
-                .data_mut(|d| d.insert_temp(acc_id, part.position_ms));
+                .data_mut(|d| d.insert_temp(acc_id, parts[i].position_ms));
         }
         if r.dragged() {
             let mut accum = ui
                 .ctx()
                 .data_mut(|d| d.get_temp::<f64>(acc_id))
-                .unwrap_or(part.position_ms);
+                .unwrap_or(parts[i].position_ms);
             let delta_ms = ui.input(|inp| inp.pointer.delta().y) as f64 / (*zoom).max(0.001) as f64;
             accum = (accum + delta_ms).max(0.0);
             ui.ctx().data_mut(|d| d.insert_temp(acc_id, accum));
 
             let snap_ms = 60000.0 / bpm.max(1.0) * 0.5; // colcheia (1/8)
             let bypass_snap = ui.input(|inp| inp.modifiers.shift || inp.modifiers.alt);
-            part.position_ms = if !bypass_snap && snap_ms > 0.0 {
+            parts[i].position_ms = if !bypass_snap && snap_ms > 0.0 {
                 ((accum / snap_ms).round() * snap_ms).max(0.0)
             } else {
                 accum
@@ -1023,14 +1035,16 @@ pub fn draw_arrangement_view(
         }
         r.context_menu(|ui| {
             ui.label(
-                RichText::new(&part.name)
+                RichText::new(&parts[i].name)
                     .strong()
                     .color(theme.text_primary_c32()),
             );
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(lang.tr("Nome:", "Name:"));
-                if ui.text_edit_singleline(&mut part.name).changed() {
+                let mut part_name_buf = parts[i].name.clone();
+                if ui.text_edit_singleline(&mut part_name_buf).changed() {
+                    parts[i].name = part_name_buf;
                     changed = true;
                 }
             });
@@ -1039,21 +1053,21 @@ pub fn draw_arrangement_view(
                     .button(lang.tr("Ajustar às notas (Auto)", "Fit to notes (Auto)"))
                     .clicked()
                 {
-                    part.duration_ms = 0.0;
+                    parts[i].duration_ms = 0.0;
                     changed = true;
                     ui.close_menu();
                 }
                 for (label, dur_ms) in [
-                    ("5 segundos", 5_000.0),
-                    ("10 segundos", 10_000.0),
-                    ("30 segundos", 30_000.0),
-                    ("1 minuto", 60_000.0),
-                    ("2 minutos", 120_000.0),
-                    ("5 minutos", 300_000.0),
+                    (lang.tr("5 segundos", "5 seconds"), 5_000.0),
+                    (lang.tr("10 segundos", "10 seconds"), 10_000.0),
+                    (lang.tr("30 segundos", "30 seconds"), 30_000.0),
+                    (lang.tr("1 minuto", "1 minute"), 60_000.0),
+                    (lang.tr("2 minutos", "2 minutes"), 120_000.0),
+                    (lang.tr("5 minutos", "5 minutes"), 300_000.0),
                 ] {
-                    let is_sel = (part.effective_duration_ms() - dur_ms).abs() < 50.0;
+                    let is_sel = (parts[i].effective_duration_ms() - dur_ms).abs() < 50.0;
                     if ui.selectable_label(is_sel, label).clicked() {
-                        part.duration_ms = dur_ms;
+                        parts[i].duration_ms = dur_ms;
                         changed = true;
                         ui.close_menu();
                     }
@@ -1062,12 +1076,12 @@ pub fn draw_arrangement_view(
             if tracks.len() > 1 {
                 ui.menu_button(lang.tr("Mover para faixa", "Move to track"), |ui| {
                     for (t_idx, t) in tracks.iter().enumerate() {
-                        let is_current = t_idx == part.track_index;
+                        let is_current = t_idx == parts[i].track_index;
                         if ui
                             .selectable_label(is_current, format!("{}: {}", t_idx + 1, t.name))
                             .clicked()
                         {
-                            part.track_index = t_idx;
+                            parts[i].track_index = t_idx;
                             changed = true;
                             ui.close_menu();
                         }
@@ -1078,23 +1092,24 @@ pub fn draw_arrangement_view(
                 ui.menu_button(
                     lang.tr("Mudar cantor da faixa", "Change track singer"),
                     |ui| {
-                        if let Some(t) = tracks.get_mut(part.track_index) {
+                        let t_idx = parts[i].track_index;
+                        if let Some(t) = tracks.get(t_idx) {
+                            let cur_singer = t.singer.clone();
                             for s in available_singers {
-                                let is_curr = &t.singer == &s.name;
+                                let is_curr = cur_singer == s.name;
                                 let label = if !s.author.is_empty() {
                                     format!("{} ({})", s.name, s.author)
                                 } else {
                                     s.name.clone()
                                 };
                                 if ui.selectable_label(is_curr, label).clicked() {
-                                    *active = part.track_index;
-                                    t.singer = s.name.clone();
-                                    t.voicebank_path = Some(s.path.display().to_string());
-                                    *singer_to_activate = Some((
-                                        part.track_index,
-                                        s.name.clone(),
-                                        Some(s.path.clone()),
-                                    ));
+                                    *active = t_idx;
+                                    if let Some(track) = tracks.get_mut(t_idx) {
+                                        track.singer = s.name.clone();
+                                        track.voicebank_path = Some(s.path.display().to_string());
+                                    }
+                                    *singer_to_activate =
+                                        Some((t_idx, s.name.clone(), Some(s.path.clone())));
                                     changed = true;
                                     ui.close_menu();
                                 }
@@ -1104,8 +1119,13 @@ pub fn draw_arrangement_view(
                 );
             }
             ui.menu_button(lang.tr("Cor da faixa", "Track color"), |ui| {
-                if let Some(t) = tracks.get_mut(part.track_index) {
-                    if draw_color_palette(ui, &mut t.color_rgb) {
+                let t_idx = parts[i].track_index;
+                if let Some(t) = tracks.get(t_idx) {
+                    let mut color_buf = t.color_rgb;
+                    if draw_color_palette(ui, &mut color_buf, lang) {
+                        if let Some(track) = tracks.get_mut(t_idx) {
+                            track.color_rgb = color_buf;
+                        }
                         changed = true;
                         ui.close_menu();
                     }
@@ -1158,22 +1178,22 @@ pub fn draw_arrangement_view(
             changed = true;
         }
     }
-    if let Some(i) = delete_voice {
-        parts.remove(i);
-        changed = true;
-    }
     let mut delete_wave = None;
     let mut duplicate_wave = None;
     let mut split_wave = None;
-    for (i, w) in waves.iter_mut().enumerate() {
-        let width = widths.get(w.track_index).copied().unwrap_or(default_width);
+    for i in 0..waves.len() {
+        let w_track_index = waves[i].track_index;
+        let w_position_ms = waves[i].position_ms;
+        let w_duration_ms = waves[i].duration_ms;
+        let w_file_offset_ms = waves[i].file_offset_ms;
+        let width = widths.get(w_track_index).copied().unwrap_or(default_width);
         let rect = Rect::from_min_size(
             Pos2::new(
-                timeline.left() + offsets.get(w.track_index).copied().unwrap_or(0.0) - *scroll_x
+                timeline.left() + offsets.get(w_track_index).copied().unwrap_or(0.0) - *scroll_x
                     + 3.0,
-                timeline.top() + w.position_ms as f32 * *zoom - *scroll_y,
+                timeline.top() + w_position_ms as f32 * *zoom - *scroll_y,
             ),
-            Vec2::new(width - 6.0, (w.duration_ms as f32 * *zoom).max(8.0)),
+            Vec2::new(width - 6.0, (w_duration_ms as f32 * *zoom).max(8.0)),
         );
         if !rect.intersects(timeline) {
             continue;
@@ -1185,9 +1205,9 @@ pub fn draw_arrangement_view(
         );
         let p = painter.with_clip_rect(timeline);
         let track_color = tracks
-            .get(w.track_index)
-            .map(|t| track_color(t, w.track_index, theme))
-            .unwrap_or_else(|| track_accent_color(w.track_index, theme));
+            .get(w_track_index)
+            .map(|t| track_color(t, w_track_index, theme))
+            .unwrap_or_else(|| track_accent_color(w_track_index, theme));
         p.rect_filled(rect, Rounding::same(6.0), track_color.gamma_multiply(0.22));
         p.rect_stroke(
             rect,
@@ -1208,11 +1228,11 @@ pub fn draw_arrangement_view(
         p.text(
             Pos2::new(clip_hdr_rect.left() + 5.0, clip_hdr_rect.center().y),
             egui::Align2::LEFT_CENTER,
-            format!("🌊 {}", w.name),
+            format!("🌊 {}", waves[i].name),
             egui::FontId::proportional(9.0),
             Color32::WHITE,
         );
-        let wave_dur_str = format_time_sec_min(w.duration_ms);
+        let wave_dur_str = format_time_sec_min(w_duration_ms);
         let dur_w = wave_dur_str.len() as f32 * 5.5 + 8.0;
         let dur_rect = Rect::from_min_size(
             Pos2::new(
@@ -1229,11 +1249,11 @@ pub fn draw_arrangement_view(
             egui::FontId::monospace(8.0),
             Color32::from_white_alpha(220),
         );
-        if let Some(preview) = cached_waveform(&w.file_path) {
+        if let Some(preview) = cached_waveform(&waves[i].file_path) {
             for y in (timeline.top() - rect.top()).max(0.0) as usize
                 ..rect.height().min(timeline.bottom() - rect.top()).max(0.0) as usize
             {
-                let source_ms = w.file_offset_ms + y as f64 / *zoom as f64;
+                let source_ms = w_file_offset_ms + y as f64 / *zoom as f64;
                 if let Some((lo, hi)) = preview.peaks.get((source_ms / preview.bucket_ms) as usize)
                 {
                     p.line_segment(
@@ -1261,24 +1281,24 @@ pub fn draw_arrangement_view(
             );
         }
         if r.clicked() {
-            *active = w.track_index;
+            *active = w_track_index;
         }
         let acc_id = ui.id().with(("wave_drag_accum", i));
         if r.drag_started() {
-            ui.ctx().data_mut(|d| d.insert_temp(acc_id, w.position_ms));
+            ui.ctx().data_mut(|d| d.insert_temp(acc_id, w_position_ms));
         }
         if r.dragged() {
             let mut accum = ui
                 .ctx()
                 .data_mut(|d| d.get_temp::<f64>(acc_id))
-                .unwrap_or(w.position_ms);
+                .unwrap_or(w_position_ms);
             let delta_ms = ui.input(|i| i.pointer.delta().y) as f64 / (*zoom).max(0.001) as f64;
             accum = (accum + delta_ms).max(0.0);
             ui.ctx().data_mut(|d| d.insert_temp(acc_id, accum));
 
             let snap_ms = 60000.0 / bpm.max(1.0) * 0.5;
             let bypass_snap = ui.input(|i| i.modifiers.shift || i.modifiers.alt);
-            w.position_ms = if !bypass_snap && snap_ms > 0.0 {
+            waves[i].position_ms = if !bypass_snap && snap_ms > 0.0 {
                 ((accum / snap_ms).round() * snap_ms).max(0.0)
             } else {
                 accum
@@ -1291,15 +1311,18 @@ pub fn draw_arrangement_view(
             });
         }
         r.context_menu(|ui| {
-            if ui.button("Duplicar").clicked() {
+            if ui.button(lang.tr("Duplicar", "Duplicate")).clicked() {
                 duplicate_wave = Some(i);
                 ui.close_menu();
             }
-            if ui.button("Dividir no cursor").clicked() {
+            if ui
+                .button(lang.tr("Dividir no cursor", "Split at playhead"))
+                .clicked()
+            {
                 split_wave = Some(i);
                 ui.close_menu();
             }
-            if ui.button("Excluir").clicked() {
+            if ui.button(lang.tr("Excluir", "Delete")).clicked() {
                 delete_wave = Some(i);
                 ui.close_menu();
             }
@@ -1386,7 +1409,7 @@ pub fn draw_arrangement_view(
                     egui::Sense::hover(),
                 );
                 let any_solo = tracks.iter().any(|track| track.solo);
-                for (i, track) in tracks.iter_mut().enumerate() {
+                for i in 0..tracks.len() {
                     let width = widths[i];
                     let x = timeline.left() + offsets[i] - *scroll_x;
                     if x + width < timeline.left() || x > area.right() {
@@ -1406,23 +1429,35 @@ pub fn draw_arrangement_view(
                         .set_clip_rect(controls.intersect(controls_area).intersect(ui.clip_rect()));
                     child.spacing_mut().slider_width = width - 16.0;
                     child.horizontal(|ui| {
-                        changed |= draw_track_mute_btn(ui, &mut track.mute, theme);
-                        changed |= draw_track_solo_btn(ui, &mut track.solo, theme);
+                        let mut mute = tracks[i].mute;
+                        if draw_track_mute_btn(ui, &mut mute, theme) {
+                            tracks[i].mute = mute;
+                            changed = true;
+                        }
+                        let mut solo = tracks[i].solo;
+                        if draw_track_solo_btn(ui, &mut solo, theme) {
+                            tracks[i].solo = solo;
+                            changed = true;
+                        }
                     });
-                    changed |= draw_track_bus_and_automation_controls(
-                        &mut child, track, i, *playhead, theme,
-                    );
+                    if let Some(bus_action) = draw_track_bus_and_automation_controls(
+                        &mut child, &tracks[i], i, *playhead, theme, lang,
+                    ) {
+                        apply_track_bus_auto_action(&mut tracks[i], bus_action);
+                        changed = true;
+                    }
                     child.add_space(2.0);
+                    let mut vol_db = tracks[i].volume_db;
                     child.horizontal(|ui| {
                         ui.label(
                             RichText::new(lang.tr("VOL", "VOL"))
                                 .size(9.0)
                                 .color(theme.text_muted_c32()),
                         );
-                        let vol_str = if track.volume_db <= -59.0 {
+                        let vol_str = if vol_db <= -59.0 {
                             "-∞ dB".to_string()
                         } else {
-                            format!("{:+.1} dB", track.volume_db)
+                            format!("{:+.1} dB", vol_db)
                                 .replace('-', "−")
                                 .replace('.', ",")
                         };
@@ -1433,25 +1468,28 @@ pub fn draw_arrangement_view(
                                 .color(theme.text_primary_c32()),
                         );
                     });
-                    changed |= child
-                        .add(
-                            egui::Slider::new(&mut track.volume_db, -60.0..=12.0).show_value(false),
-                        )
-                        .on_hover_text(format!("{:.1} dB", track.volume_db))
-                        .changed();
+                    if child
+                        .add(egui::Slider::new(&mut vol_db, -60.0..=12.0).show_value(false))
+                        .on_hover_text(format!("{:.1} dB", vol_db))
+                        .changed()
+                    {
+                        tracks[i].volume_db = vol_db;
+                        changed = true;
+                    }
 
+                    let mut pan_val = tracks[i].pan;
                     child.horizontal(|ui| {
                         ui.label(
                             RichText::new(lang.tr("PAN", "PAN"))
                                 .size(9.0)
                                 .color(theme.text_muted_c32()),
                         );
-                        let pan_str = if track.pan.abs() < 0.03 {
+                        let pan_str = if pan_val.abs() < 0.03 {
                             "C".to_string()
-                        } else if track.pan < 0.0 {
-                            format!("L{:.0}%", -track.pan * 100.0)
+                        } else if pan_val < 0.0 {
+                            format!("L{:.0}%", -pan_val * 100.0)
                         } else {
-                            format!("R{:.0}%", track.pan * 100.0)
+                            format!("R{:.0}%", pan_val * 100.0)
                         };
                         ui.label(
                             RichText::new(pan_str)
@@ -1460,13 +1498,17 @@ pub fn draw_arrangement_view(
                                 .color(theme.text_primary_c32()),
                         );
                     });
-                    changed |= child
-                        .add(egui::Slider::new(&mut track.pan, -1.0..=1.0).show_value(false))
-                        .on_hover_text(format!("Pan {:.2}", track.pan))
-                        .changed();
+                    if child
+                        .add(egui::Slider::new(&mut pan_val, -1.0..=1.0).show_value(false))
+                        .on_hover_text(format!("Pan {:.2}", pan_val))
+                        .changed()
+                    {
+                        tracks[i].pan = pan_val;
+                        changed = true;
+                    }
 
-                    let audible = !track.mute && (!any_solo || track.solo);
-                    let pan = track.pan.clamp(-1.0, 1.0) as f32;
+                    let audible = !tracks[i].mute && (!any_solo || tracks[i].solo);
+                    let pan = tracks[i].pan.clamp(-1.0, 1.0) as f32;
                     let pan_gain = if pan < 0.0 {
                         (1.0 + pan).sqrt()
                     } else {
@@ -1476,7 +1518,7 @@ pub fn draw_arrangement_view(
                         waves
                             .iter()
                             .filter(|w| w.track_index == i)
-                            .filter_map(|w| audio_part_level(w, track, *playhead))
+                            .filter_map(|w| audio_part_level(w, &tracks[i], *playhead))
                             .fold(0.0, f32::max)
                             * pan_gain
                     } else {
@@ -1495,19 +1537,12 @@ pub fn draw_arrangement_view(
                     );
                     draw_vu_meter_led(&mut child, level, meter.peak, width - 12.0, theme);
                 }
-                egui::CollapsingHeader::new("EQ global")
+                egui::CollapsingHeader::new(lang.tr("EQ global", "Global EQ"))
                     .default_open(true)
                     .show(ui, |ui| {
-                        changed |= draw_eq(ui, theme, master);
+                        changed |= draw_eq_with_lang(ui, theme, master, lang);
                     });
             });
-    }
-    if let Some((i, dur)) = new_part {
-        let mut p = UVoicePart::new(format!("Parte vocal {}", parts.len() + 1), i);
-        p.position_ms = *playhead;
-        p.duration_ms = dur;
-        parts.push(p);
-        changed = true;
     }
     if let Some(i) = duplicate_track {
         let target = tracks.len();
@@ -1535,37 +1570,36 @@ pub fn draw_arrangement_view(
         waves.extend(wp);
         changed = true;
     }
-    if let Some(i) = delete_track {
-        tracks.remove(i);
-        widths.remove(i);
-        parts.retain(|p| p.track_index != i);
-        waves.retain(|p| p.track_index != i);
-        for p in parts {
-            if p.track_index > i {
-                p.track_index -= 1;
+    if delete_track.is_none() {
+        if let Some((from, to)) = reorder {
+            if move_track_and_remap_parts(tracks, parts, waves, meters, active, from, to) {
+                let width = widths.remove(from);
+                widths.insert(to, width);
+                changed = true;
             }
-        }
-        for w in waves {
-            if w.track_index > i {
-                w.track_index -= 1;
-            }
-        }
-        *active = active
-            .saturating_sub(usize::from(*active >= i))
-            .min(tracks.len().saturating_sub(1));
-        changed = true;
-    } else if let Some((from, to)) = reorder {
-        if move_track_and_remap_parts(tracks, parts, waves, meters, active, from, to) {
-            let width = widths.remove(from);
-            widths.insert(to, width);
-            changed = true;
         }
     }
     if ui.input(|i| i.pointer.any_released()) {
         *drag = None;
     }
-    ui.ctx().data_mut(|d| d.insert_persisted(widths_id, widths));
     let y = timeline.top() + *playhead as f32 * *zoom - *scroll_y;
+    let playhead_for_new_part = *playhead;
+    if let Some(i) = delete_voice {
+        changed |= ctx.delete_voice_part(i);
+    }
+    if let Some((i, dur)) = new_part {
+        ctx.add_voice_part(i, playhead_for_new_part, dur);
+        changed = true;
+    }
+    if let Some(i) = delete_track {
+        if ctx.delete_track(i) {
+            if i < widths.len() {
+                widths.remove(i);
+            }
+            changed = true;
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_persisted(widths_id, widths));
     painter.with_clip_rect(timeline).line_segment(
         [
             Pos2::new(timeline.left(), y),
@@ -1595,6 +1629,7 @@ fn draw_eq_knob(
     label: &str,
     average: &mut f32,
     theme: &ThemeConfig,
+    lang: crate::config::AppLanguage,
 ) -> (bool, egui::Response) {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::click_and_drag());
     let mut changed = false;
@@ -1671,8 +1706,9 @@ fn draw_eq_knob(
     );
 
     let r = r.on_hover_text(format!(
-        "{label}: {:+.1} dB (duplo clique para 0 dB)",
-        *average
+        "{label}: {:+.1} dB ({})",
+        *average,
+        lang.tr("duplo clique para 0 dB", "double-click for 0 dB")
     ));
     (changed, r)
 }
@@ -1682,20 +1718,29 @@ pub fn draw_eq(
     theme: &ThemeConfig,
     rack: &mut crate::audio::FxRackConfig,
 ) -> bool {
+    draw_eq_with_lang(ui, theme, rack, crate::config::AppLanguage::PtBr)
+}
+
+pub fn draw_eq_with_lang(
+    ui: &mut egui::Ui,
+    theme: &ThemeConfig,
+    rack: &mut crate::audio::FxRackConfig,
+    lang: crate::config::AppLanguage,
+) -> bool {
     let before = rack.clone();
     ui.horizontal(|ui| {
         ui.checkbox(&mut rack.master_enabled, "Master");
-        ui.checkbox(&mut rack.eq.enabled, "EQ ativo");
-        if ui.small_button("Reset").clicked() {
+        ui.checkbox(&mut rack.eq.enabled, lang.tr("EQ ativo", "EQ active"));
+        if ui.small_button(lang.tr("Reset", "Reset")).clicked() {
             rack.eq.gains = [0.0; 31];
         }
     });
     ui.columns(4, |columns| {
         for (column, (label, range)) in [
-            ("Graves", 0..9),
-            ("Médios B.", 9..16),
-            ("Médios A.", 16..22),
-            ("Agudos", 22..31),
+            (lang.tr("Graves", "Low"), 0..9),
+            (lang.tr("Médios B.", "Low Mid"), 9..16),
+            (lang.tr("Médios A.", "High Mid"), 16..22),
+            (lang.tr("Agudos", "High"), 22..31),
         ]
         .into_iter()
         .enumerate()
@@ -1703,7 +1748,7 @@ pub fn draw_eq(
             columns[column].vertical(|ui| {
                 let mut average =
                     rack.eq.gains[range.clone()].iter().sum::<f32>() / range.len() as f32;
-                let (changed, _r) = draw_eq_knob(ui, label, &mut average, theme);
+                let (changed, _r) = draw_eq_knob(ui, label, &mut average, theme, lang);
                 if changed {
                     let old_avg =
                         rack.eq.gains[range.clone()].iter().sum::<f32>() / range.len() as f32;
@@ -1856,15 +1901,16 @@ mod tests {
                     Vec2::new(600.0, 500.0),
                 ] {
                     let ctx = egui::Context::default();
-                    let mut tracks = vec![UTrack::default(); count];
+                    let mut tracks = SharedVec::from(vec![UTrack::default(); count]);
                     tracks[0].name =
                         "Um nome muito longo para testar reticências e alinhamento".into();
-                    let mut parts = vec![UVoicePart::new("Voz", 0)];
+                    let mut parts = SharedVec::from(vec![UVoicePart::new("Voz", 0)]);
                     parts[0]
                         .notes
                         .push(crate::project::model::UNote::new("a", "C4", 100.0, 900.0));
-                    let mut waves = vec![];
+                    let mut waves = SharedVec::new();
                     let mut active = 0;
+                    let mut active_part = Some(0);
                     let mut playhead = 0.0;
                     let mut zoom = 0.05;
                     let mut x = 0.0;
@@ -1876,6 +1922,7 @@ mod tests {
                     let mut master = crate::audio::FxRackConfig::default();
                     master.eq.gains = std::array::from_fn(|i| i as f32 * 0.173 - 3.1);
                     let original = master.clone();
+                    let theme = ThemeConfig::from_preset(preset);
                     for _ in 0..3 {
                         let output = ctx.run(
                             egui::RawInput {
@@ -1884,28 +1931,29 @@ mod tests {
                             },
                             |ctx| {
                                 egui::CentralPanel::default().show(ctx, |ui| {
-                                    assert!(!draw_arrangement_view(
-                                        ui,
-                                        &ThemeConfig::from_preset(preset),
-                                        &mut tracks,
-                                        &mut parts,
-                                        &mut waves,
-                                        &mut active,
-                                        &mut playhead,
-                                        &mut zoom,
-                                        120.0,
-                                        &mut x,
-                                        &mut y,
-                                        &mut manual,
-                                        &mut drag,
-                                        &mut meters,
-                                        false,
-                                        &mut fx,
-                                        crate::config::AppLanguage::PtBr,
-                                        &mut master,
-                                        &[],
-                                        &mut None,
-                                    ));
+                                    let mut arr_ctx = ArrangementContext {
+                                        theme: &theme,
+                                        tracks: &mut tracks,
+                                        parts: &mut parts,
+                                        wave_parts: &mut waves,
+                                        active_track_index: &mut active,
+                                        active_part_index: &mut active_part,
+                                        playhead_ms: &mut playhead,
+                                        px_per_ms: &mut zoom,
+                                        bpm: 120.0,
+                                        horizontal_scroll_offset: &mut x,
+                                        vertical_scroll_offset: &mut y,
+                                        horizontal_follow_user_override: &mut manual,
+                                        drag_track: &mut drag,
+                                        track_meters: &mut meters,
+                                        is_playing: false,
+                                        fx_rack_dialog_state: &mut fx,
+                                        lang: crate::config::AppLanguage::PtBr,
+                                        master_fx: &mut master,
+                                        available_singers: &[],
+                                        singer_to_activate: &mut None,
+                                    };
+                                    assert!(!draw_arrangement_view(ui, &mut arr_ctx));
                                     assert!(
                                         ui.min_rect().height() <= size.y,
                                         "layout overflow: {:?}",
@@ -1929,10 +1977,11 @@ mod creation_tests {
     #[test]
     fn clicking_new_track_keeps_meters_in_bounds_in_the_same_frame() {
         let ctx = egui::Context::default();
-        let mut tracks = vec![UTrack::default()];
-        let mut parts = vec![];
-        let mut waves = vec![];
+        let mut tracks = SharedVec::from(vec![UTrack::default()]);
+        let mut parts = SharedVec::new();
+        let mut waves = SharedVec::new();
         let mut active = 0;
+        let mut active_part = None;
         let mut playhead = 0.0;
         let mut zoom = 0.05;
         let mut x = 0.0;
@@ -1942,6 +1991,7 @@ mod creation_tests {
         let mut meters = vec![];
         let mut fx = crate::gui::fx_rack_dialog::FxRackDialogState::default();
         let mut master = crate::audio::FxRackConfig::default();
+        let theme = ThemeConfig::default();
         let pos = Pos2::new(71.0, 17.0);
         for events in [
             vec![],
@@ -1967,28 +2017,29 @@ mod creation_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        draw_arrangement_view(
-                            ui,
-                            &ThemeConfig::default(),
-                            &mut tracks,
-                            &mut parts,
-                            &mut waves,
-                            &mut active,
-                            &mut playhead,
-                            &mut zoom,
-                            120.0,
-                            &mut x,
-                            &mut y,
-                            &mut manual,
-                            &mut drag,
-                            &mut meters,
-                            false,
-                            &mut fx,
-                            crate::config::AppLanguage::PtBr,
-                            &mut master,
-                            &[],
-                            &mut None,
-                        );
+                        let mut arr_ctx = ArrangementContext {
+                            theme: &theme,
+                            tracks: &mut tracks,
+                            parts: &mut parts,
+                            wave_parts: &mut waves,
+                            active_track_index: &mut active,
+                            active_part_index: &mut active_part,
+                            playhead_ms: &mut playhead,
+                            px_per_ms: &mut zoom,
+                            bpm: 120.0,
+                            horizontal_scroll_offset: &mut x,
+                            vertical_scroll_offset: &mut y,
+                            horizontal_follow_user_override: &mut manual,
+                            drag_track: &mut drag,
+                            track_meters: &mut meters,
+                            is_playing: false,
+                            fx_rack_dialog_state: &mut fx,
+                            lang: crate::config::AppLanguage::PtBr,
+                            master_fx: &mut master,
+                            available_singers: &[],
+                            singer_to_activate: &mut None,
+                        };
+                        draw_arrangement_view(ui, &mut arr_ctx);
                     });
                 },
             );
@@ -1997,6 +2048,7 @@ mod creation_tests {
         assert_eq!(meters.len(), tracks.len());
         assert_eq!(parts.len(), 1);
         assert_eq!(active, 1);
+        assert_eq!(active_part, Some(0));
     }
 }
 
@@ -2006,10 +2058,11 @@ mod resize_tests {
     #[test]
     fn dragging_column_edge_resizes_only_that_column_and_keeps_the_width() {
         let ctx = egui::Context::default();
-        let mut tracks = vec![UTrack::default(); 4];
-        let mut parts = vec![];
-        let mut waves = vec![];
+        let mut tracks = SharedVec::from(vec![UTrack::default(); 4]);
+        let mut parts = SharedVec::new();
+        let mut waves = SharedVec::new();
         let mut active = 0;
+        let mut active_part = None;
         let mut playhead = 0.0;
         let mut zoom = 0.05;
         let mut x = 0.0;
@@ -2019,6 +2072,7 @@ mod resize_tests {
         let mut meters = vec![];
         let mut fx = crate::gui::fx_rack_dialog::FxRackDialogState::default();
         let mut master = crate::audio::FxRackConfig::default();
+        let theme = ThemeConfig::default();
         let mut draw = |events| {
             let mut edge = Rect::NOTHING;
             let mut widths = Vec::<f32>::new();
@@ -2031,28 +2085,29 @@ mod resize_tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let id = ui.id();
-                        assert!(!draw_arrangement_view(
-                            ui,
-                            &ThemeConfig::default(),
-                            &mut tracks,
-                            &mut parts,
-                            &mut waves,
-                            &mut active,
-                            &mut playhead,
-                            &mut zoom,
-                            120.0,
-                            &mut x,
-                            &mut y,
-                            &mut manual,
-                            &mut drag,
-                            &mut meters,
-                            false,
-                            &mut fx,
-                            crate::config::AppLanguage::PtBr,
-                            &mut master,
-                            &[],
-                            &mut None,
-                        ));
+                        let mut arr_ctx = ArrangementContext {
+                            theme: &theme,
+                            tracks: &mut tracks,
+                            parts: &mut parts,
+                            wave_parts: &mut waves,
+                            active_track_index: &mut active,
+                            active_part_index: &mut active_part,
+                            playhead_ms: &mut playhead,
+                            px_per_ms: &mut zoom,
+                            bpm: 120.0,
+                            horizontal_scroll_offset: &mut x,
+                            vertical_scroll_offset: &mut y,
+                            horizontal_follow_user_override: &mut manual,
+                            drag_track: &mut drag,
+                            track_meters: &mut meters,
+                            is_playing: false,
+                            fx_rack_dialog_state: &mut fx,
+                            lang: crate::config::AppLanguage::PtBr,
+                            master_fx: &mut master,
+                            available_singers: &[],
+                            singer_to_activate: &mut None,
+                        };
+                        assert!(!draw_arrangement_view(ui, &mut arr_ctx));
                         edge = ctx
                             .read_response(id.with(("resize_track", 0usize)))
                             .unwrap()

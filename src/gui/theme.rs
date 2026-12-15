@@ -423,40 +423,46 @@ impl ThemeConfig {
         egui::Button::new(
             egui::RichText::new(label)
                 .strong()
-                .size(10.0)
+                .size(11.0)
                 .color(self.accent_c32()),
         )
-        .min_size(egui::vec2(min_width, 20.0))
-        .fill(self.c32_alpha(self.accent_color, 0.22))
-        .stroke(egui::Stroke::new(1.0_f32, self.accent_c32()))
-        .rounding(egui::Rounding::same(3.5))
+        .min_size(egui::vec2(min_width, 26.0))
+        .fill(self.c32_alpha(self.accent_color, if self.is_light() { 0.16 } else { 0.20 }))
+        .stroke(egui::Stroke::new(
+            0.9_f32,
+            self.c32_alpha(self.accent_color, if self.is_light() { 0.65 } else { 0.78 }),
+        ))
+        .rounding(egui::Rounding::same(5.5))
     }
 
-    /// Secondary button style (neutral surface with subtle border).
+    /// Secondary button style (neutral surface with subtle hairline border).
     pub fn secondary_button<'a>(&self, label: &'a str, min_width: f32) -> egui::Button<'a> {
         egui::Button::new(
             egui::RichText::new(label)
-                .size(10.0)
+                .size(11.0)
                 .color(self.text_primary_c32()),
         )
-        .min_size(egui::vec2(min_width, 20.0))
-        .fill(self.bg_header_c32())
-        .stroke(egui::Stroke::new(1.0_f32, self.grid_line_bar_c32()))
-        .rounding(egui::Rounding::same(3.5))
+        .min_size(egui::vec2(min_width, 26.0))
+        .fill(self.c32_alpha(self.bg_header, 0.85))
+        .stroke(egui::Stroke::new(
+            0.7_f32,
+            self.c32_alpha(self.grid_line_sub, 0.75),
+        ))
+        .rounding(egui::Rounding::same(5.5))
     }
 
-    /// Compact icon button (22x20) with subtle border.
+    /// Compact quiet icon button (26x26) without heavy resting border.
     pub fn icon_button<'a>(&self, icon: &'a str) -> egui::Button<'a> {
         egui::Button::new(
             egui::RichText::new(icon)
-                .size(11.5)
+                .size(12.5)
                 .strong()
                 .color(self.text_muted_c32()),
         )
-        .min_size(egui::vec2(24.0, 20.0))
-        .fill(self.bg_header_c32())
-        .stroke(egui::Stroke::new(1.0_f32, self.grid_line_sub_c32()))
-        .rounding(egui::Rounding::same(3.5))
+        .min_size(egui::vec2(26.0, 26.0))
+        .fill(egui::Color32::TRANSPARENT)
+        .stroke(egui::Stroke::NONE)
+        .rounding(egui::Rounding::same(5.5))
     }
 
     /// Upgrade only the exact original Pomar preset. Customized themes are

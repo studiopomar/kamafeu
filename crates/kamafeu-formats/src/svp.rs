@@ -1,5 +1,5 @@
-use crate::dsp::pitch::{midi_to_note_name, note_name_to_midi};
-use crate::project::model::{UNote, UProject, UTrack, UVoicePart};
+use kamafeu_model::{midi_to_note_name, note_name_to_midi};
+use kamafeu_model::{SharedVec, UNote, UProject, UTrack, UVoicePart};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -197,8 +197,8 @@ impl SvpFormat {
                 track_index: track_idx,
                 position_ms: 0.0,
                 duration_ms: 0.0,
-                notes,
-                timbre_curve: Vec::new(),
+                notes: notes.into(),
+                timbre_curve: SharedVec::new(),
             });
         }
 
@@ -227,8 +227,8 @@ impl SvpFormat {
                 track_index: 0,
                 position_ms: 0.0,
                 duration_ms: 0.0,
-                notes,
-                timbre_curve: Vec::new(),
+                notes: notes.into(),
+                timbre_curve: SharedVec::new(),
             });
         }
 
@@ -243,8 +243,8 @@ impl SvpFormat {
             voicebank: None,
             voicebank_path: None,
             phonemizer: None,
-            tracks,
-            parts,
+            tracks: tracks.into(),
+            parts: parts.into(),
             ..UProject::default()
         };
 
@@ -309,7 +309,7 @@ impl SvpFormat {
         });
 
         let json_str = serde_json::to_string_pretty(&svp_json)?;
-        fs::write(path, json_str)?;
+        super::write_atomic(path, json_str)?;
         Ok(())
     }
 }

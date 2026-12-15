@@ -235,14 +235,14 @@ impl KamafeuStudioApp {
             });
         if let Some(part_idx) = part_idx {
             self.piano_roll_state.active_part_index = Some(part_idx);
-            &mut self.project.parts[part_idx].notes
+            self.project.parts[part_idx].notes.make_mut()
         } else {
             let part_name = format!("Part Track {}", track_idx + 1);
             let new_part = crate::project::model::UVoicePart::new(part_name, track_idx);
             self.project.parts.push(new_part);
             let last_idx = self.project.parts.len() - 1;
             self.piano_roll_state.active_part_index = Some(last_idx);
-            &mut self.project.parts[last_idx].notes
+            self.project.parts[last_idx].notes.make_mut()
         }
     }
 
@@ -272,6 +272,7 @@ impl KamafeuStudioApp {
         self.undo_manager
             .set_max_history(self.config.workflow.max_undo_steps as usize);
         self.undo_manager.push_state(self.project.clone());
+        self.project.bump_revision();
         self.is_dirty = true;
     }
 

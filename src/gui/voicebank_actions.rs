@@ -2,11 +2,28 @@ use crate::gui::KamafeuStudioApp;
 use crate::oto::Voicebank;
 use web_time::Instant;
 
+fn clear_tainah_memory_cache() {
+    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    crate::drivers::tainah_ffi::clear_memory_cache();
+}
+
 impl KamafeuStudioApp {
     /// Makes every voicebank entry point restore the singer-specific render
     /// profile (including phonemizer), invalidate aliases, and persist the
     /// selection consistently.
     pub(crate) fn activate_voicebank(&mut self, voicebank: Voicebank) {
+        let switched = self
+            .voicebank
+            .as_ref()
+            .is_some_and(|current| current.root_path != voicebank.root_path)
+            || self
+                .transport_state
+                .voicebank_path
+                .as_deref()
+                .is_some_and(|current| current != voicebank.root_path.as_path());
+        if switched {
+            clear_tainah_memory_cache();
+        }
         let lang = self.config.language;
         self.transport_state.status_message = if lang.is_en() {
             format!("Voicebank Loaded: {}", voicebank.name)
@@ -88,6 +105,7 @@ impl KamafeuStudioApp {
                             Some(crate::voicebank::diffsinger::ExecutionProvider::Cpu);
                     }
                     self.voicebank = None;
+                    clear_tainah_memory_cache();
                     self.transport_state.voicebank_name = bank_name.clone();
                     self.transport_state.voicebank_path = Some(path.to_path_buf());
                     let lang = self.config.language;
@@ -146,6 +164,7 @@ impl KamafeuStudioApp {
                         track.diffsinger_provider = None;
                     }
                     self.voicebank = None;
+                    clear_tainah_memory_cache();
                     self.transport_state.voicebank_name = display_name.clone();
                     self.transport_state.voicebank_path = Some(path.to_path_buf());
                     self.transport_state.status_message = format!(
@@ -376,6 +395,7 @@ impl KamafeuStudioApp {
                 || self.transport_state.voicebank_path.as_deref() != Some(&path)
             {
                 self.voicebank = None;
+                clear_tainah_memory_cache();
                 self.transport_state.voicebank_name = if !track_singer.is_empty() {
                     track_singer
                 } else {
@@ -434,6 +454,7 @@ impl KamafeuStudioApp {
                 self.project.voicebank = Some(vb.name.clone());
                 self.project.voicebank_path = Some(vb.root_path.display().to_string());
                 self.voicebank = Some(vb);
+                clear_tainah_memory_cache();
                 self.piano_roll_state.phoneme_cache_hash = 0;
                 self.piano_roll_state.phoneme_cache.clear();
                 self.piano_roll_state.note_phonemes_cache.clear();
@@ -463,7 +484,7 @@ pub(crate) mod tests {
         let mut config = crate::config::KamafeuConfig::default();
         config.singers_paths.clear();
         let mut project = crate::project::model::UProject::default();
-        project.tracks = vec![crate::project::model::UTrack::default()];
+        project.tracks = vec![crate::project::model::UTrack::default()].into();
         KamafeuStudioApp {
             project,
             current_project_path: None,
@@ -498,7 +519,6 @@ pub(crate) mod tests {
             retry_options: None,
             failed_chunk: None,
             progressive_playback_started: false,
-            progressive_startup_audio: Vec::new(),
             playback_chunk_buffer: Default::default(),
             render_log_window_open: false,
             render_log_messages: Vec::new(),
@@ -552,6 +572,7 @@ pub(crate) mod tests {
             batch_lyrics_open: false,
             batch_lyrics_buffer: String::new(),
             last_window_title: String::new(),
+            last_applied_style: None,
             startup_maximize_requested: false,
             export_options_dialog_open: false,
             export_audio_scope: crate::gui::types::ExportAudioScope::VocalsAndAudio,
@@ -724,7 +745,8 @@ pub(crate) mod tests {
                 voicebank_path: Some(vb2_dir.path().display().to_string()),
                 ..Default::default()
             },
-        ];
+        ]
+        .into();
 
         // Initially active is Track 0
         app.active_track_index = 0;

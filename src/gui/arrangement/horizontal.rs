@@ -1,32 +1,29 @@
 use super::*;
 use crate::gui::piano_roll::state::ArrangementMeterState;
-use crate::gui::theme::ThemeConfig;
 use crate::project::model::{UTrack, UVoicePart, UWavePart};
 use eframe::egui::{self, Pos2, Rect, Rounding, Stroke, Vec2};
 
-pub fn draw_arrangement_view(
-    ui: &mut egui::Ui,
-    theme: &ThemeConfig,
-    tracks: &mut Vec<UTrack>,
-    parts: &mut Vec<UVoicePart>,
-    wave_parts: &mut Vec<UWavePart>,
-    active_track_index: &mut usize,
-    active_part_index: &mut Option<usize>,
-    playhead_ms: &mut f64,
-    px_per_ms: &mut f32,
-    bpm: f64,
-    horizontal_scroll_offset: &mut f32,
-    vertical_scroll_offset: &mut f32,
-    horizontal_follow_user_override: &mut bool,
-    arrangement_drag_track: &mut Option<usize>,
-    arrangement_track_meters: &mut Vec<ArrangementMeterState>,
-    is_playing: bool,
-    fx_rack_dialog_state: &mut crate::gui::fx_rack_dialog::FxRackDialogState,
-    lang: crate::config::AppLanguage,
-    _master: &mut crate::audio::FxRackConfig,
-    available_singers: &[crate::oto::SingerInfo],
-    singer_to_activate: &mut Option<(usize, String, Option<std::path::PathBuf>)>,
-) -> bool {
+pub fn draw_arrangement_view(ui: &mut egui::Ui, ctx: &mut ArrangementContext<'_>) -> bool {
+    let theme = ctx.theme;
+    let tracks = &mut *ctx.tracks;
+    let parts = &mut *ctx.parts;
+    let wave_parts = &mut *ctx.wave_parts;
+    let active_track_index = &mut *ctx.active_track_index;
+    let active_part_index = &mut *ctx.active_part_index;
+    let playhead_ms = &mut *ctx.playhead_ms;
+    let px_per_ms = &mut *ctx.px_per_ms;
+    let bpm = ctx.bpm;
+    let horizontal_scroll_offset = &mut *ctx.horizontal_scroll_offset;
+    let vertical_scroll_offset = &mut *ctx.vertical_scroll_offset;
+    let horizontal_follow_user_override = &mut *ctx.horizontal_follow_user_override;
+    let arrangement_drag_track = &mut *ctx.drag_track;
+    let arrangement_track_meters = &mut *ctx.track_meters;
+    let is_playing = ctx.is_playing;
+    let fx_rack_dialog_state = &mut *ctx.fx_rack_dialog_state;
+    let lang = ctx.lang;
+    let _master = &mut *ctx.master_fx;
+    let available_singers = ctx.available_singers;
+    let singer_to_activate = &mut *ctx.singer_to_activate;
     let mut changed = false;
     let header_width = 310.0f32;
     let track_height = 68.0f32;
@@ -55,9 +52,8 @@ pub fn draw_arrangement_view(
                         .clicked()
                     {
                         let new_idx = tracks.len();
-                        let track_name = format!("Track {}", new_idx + 1);
                         tracks.push(UTrack {
-                            name: track_name,
+                            name: format!("Track {}", new_idx + 1),
                             singer: lang.tr("Cantor Padrão", "Default Singer").to_string(),
                             volume_db: 0.0,
                             pan: 0.0,
@@ -65,6 +61,8 @@ pub fn draw_arrangement_view(
                             solo: false,
                             ..UTrack::default()
                         });
+                        arrangement_track_meters
+                            .resize(tracks.len(), ArrangementMeterState::default());
                         parts.push(UVoicePart::new(
                             format!("{} {}", lang.tr("Parte", "Part"), new_idx + 1),
                             new_idx,
@@ -112,7 +110,15 @@ pub fn draw_arrangement_view(
                                 solo: false,
                                 ..UTrack::default()
                             });
-                            let wave = UWavePart::new(file_name, file_path_str, new_idx);
+                            let duration_ms = crate::audio::probe_audio_file(&file_path_str)
+                                .map(|info| info.duration_ms)
+                                .unwrap_or(0.0);
+                            let wave = UWavePart::with_duration(
+                                file_name,
+                                file_path_str,
+                                new_idx,
+                                duration_ms,
+                            );
                             wave_parts.push(wave);
                             *active_track_index = new_idx;
                             changed = true;
@@ -285,7 +291,7 @@ pub fn draw_arrangement_view(
                     let tracks_count = tracks.len();
 
                     ui.vertical(|ui| {
-                        for (idx, track) in tracks.iter_mut().enumerate() {
+                        for idx in 0..tracks_count {
                             ui.push_id(("header", idx), |ui| {
                                 let is_active = idx == *active_track_index;
                                 let track_y_offset = if idx == 0 { ruler_height } else { 0.0 };
@@ -356,7 +362,7 @@ pub fn draw_arrangement_view(
                                         egui::RichText::new(format!(
                                             "{}: {}",
                                             lang.tr("Faixa", "Track"),
-                                            &track.name
+                                            &tracks[idx].name
                                         ))
                                         .strong()
                                         .size(11.5)
@@ -364,29 +370,29 @@ pub fn draw_arrangement_view(
                                     );
                                     ui.separator();
 
-                                    let mute_text = if track.mute {
+                                    let mute_text = if tracks[idx].mute {
                                         lang.tr("Desmutar Faixa", "Unmute Track")
                                     } else {
                                         lang.tr("Mutar Faixa", "Mute Track")
                                     };
                                     if ui.button(mute_text).clicked() {
-                                        track.mute = !track.mute;
+                                        tracks[idx].mute = !tracks[idx].mute;
                                         changed = true;
                                         ui.close_menu();
                                     }
 
-                                    let solo_text = if track.solo {
+                                    let solo_text = if tracks[idx].solo {
                                         lang.tr("Desativar Solo", "Unsolo Track")
                                     } else {
                                         lang.tr("Solo", "Solo")
                                     };
                                     if ui.button(solo_text).clicked() {
-                                        track.solo = !track.solo;
+                                        tracks[idx].solo = !tracks[idx].solo;
                                         changed = true;
                                         ui.close_menu();
                                     }
 
-                                    let has_fx_enabled = track
+                                    let has_fx_enabled = tracks[idx]
                                         .fx_rack
                                         .as_ref()
                                         .map_or(false, |fx| fx.master_enabled);
@@ -410,8 +416,8 @@ pub fn draw_arrangement_view(
                                         )
                                         .clicked()
                                     {
-                                        track.volume_db = 0.0;
-                                        track.pan = 0.0;
+                                        tracks[idx].volume_db = 0.0;
+                                        tracks[idx].pan = 0.0;
                                         changed = true;
                                         ui.close_menu();
                                     }
@@ -572,10 +578,10 @@ pub fn draw_arrangement_view(
 
                                 let mute_resp = ui.allocate_rect(mute_rect, egui::Sense::click());
                                 if mute_resp.clicked() {
-                                    track.mute = !track.mute;
+                                    tracks[idx].mute = !tracks[idx].mute;
                                     changed = true;
                                 }
-                                let mute_bg = if track.mute {
+                                let mute_bg = if tracks[idx].mute {
                                     ui.visuals().error_fg_color
                                 } else {
                                     theme.bg_header_c32()
@@ -592,10 +598,10 @@ pub fn draw_arrangement_view(
 
                                 let solo_resp = ui.allocate_rect(solo_rect, egui::Sense::click());
                                 if solo_resp.clicked() {
-                                    track.solo = !track.solo;
+                                    tracks[idx].solo = !tracks[idx].solo;
                                     changed = true;
                                 }
-                                let solo_bg = if track.solo {
+                                let solo_bg = if tracks[idx].solo {
                                     theme.accent_c32()
                                 } else {
                                     theme.bg_header_c32()
@@ -607,15 +613,13 @@ pub fn draw_arrangement_view(
                                     egui::Align2::CENTER_CENTER,
                                     "S",
                                     egui::FontId::proportional(10.0),
-                                    if track.solo {
-                                        ui.visuals().text_color()
-                                    } else {
-                                        ui.visuals().text_color()
-                                    },
+                                    ui.visuals().text_color(),
                                 );
 
-                                let has_fx =
-                                    track.fx_rack.as_ref().map_or(false, |fx| fx.master_enabled);
+                                let has_fx = tracks[idx]
+                                    .fx_rack
+                                    .as_ref()
+                                    .map_or(false, |fx| fx.master_enabled);
                                 let fx_resp = ui.allocate_rect(fx_rect, egui::Sense::click());
                                 if fx_resp.clicked() {
                                     *active_track_index = idx;
@@ -648,9 +652,15 @@ pub fn draw_arrangement_view(
                                     },
                                 );
                                 fx_resp.on_hover_text(if has_fx {
-                                    "Rack de Efeitos DSP (Ativo) - Clique para editar"
+                                    lang.tr(
+                                        "Rack de Efeitos DSP (Ativo) - Clique para editar",
+                                        "DSP FX Rack (Active) - Click to edit",
+                                    )
                                 } else {
-                                    "Abrir Rack de Efeitos DSP para esta faixa"
+                                    lang.tr(
+                                        "Abrir Rack de Efeitos DSP para esta faixa",
+                                        "Open DSP FX Rack for this track",
+                                    )
                                 });
 
                                 let name_rect = Rect::from_min_size(
@@ -666,13 +676,15 @@ pub fn draw_arrangement_view(
                                             memory.data.get_temp::<bool>(edit_id).unwrap_or(false)
                                         });
                                         if editing {
+                                            let mut name_buf = tracks[idx].name.clone();
                                             let response = ui.add(
-                                                egui::TextEdit::singleline(&mut track.name)
+                                                egui::TextEdit::singleline(&mut name_buf)
                                                     .desired_width(92.0)
                                                     .font(egui::FontId::proportional(11.0)),
                                             );
                                             response.request_focus();
                                             if response.changed() {
+                                                tracks[idx].name = name_buf;
                                                 changed = true;
                                             }
                                             if response.lost_focus()
@@ -697,7 +709,7 @@ pub fn draw_arrangement_view(
                                             let response = ui.add_sized(
                                                 [92.0, 18.0],
                                                 egui::Button::new(
-                                                    egui::RichText::new(&track.name)
+                                                    egui::RichText::new(&tracks[idx].name)
                                                         .size(11.0)
                                                         .color(theme.text_primary_c32()),
                                                 )
@@ -721,10 +733,10 @@ pub fn draw_arrangement_view(
                                     card_rect.min + Vec2::new(34.0, 22.0 + track_y_offset),
                                     Vec2::new(174.0, 14.0),
                                 );
-                                let singer_label = if track.singer.is_empty() {
+                                let singer_label = if tracks[idx].singer.is_empty() {
                                     lang.tr("Sem cantor ▾", "No singer ▾").to_string()
                                 } else {
-                                    format!("{} ▾", track.singer)
+                                    format!("{} ▾", tracks[idx].singer)
                                 };
                                 let singer_response = ui.put(
                                     singer_rect,
@@ -740,15 +752,16 @@ pub fn draw_arrangement_view(
                                         ui.label(lang.tr("Nenhum cantor disponível", "No singers available"));
                                     }
                                     for singer in available_singers {
-                                        let selected = track.singer == singer.name;
+                                        let selected = tracks[idx].singer == singer.name;
                                         let label = if singer.author.is_empty() {
                                             singer.name.clone()
                                         } else {
                                             format!("{} ({})", singer.name, singer.author)
                                         };
                                         if ui.selectable_label(selected, label).clicked() {
-                                            track.singer = singer.name.clone();
-                                            track.voicebank_path = Some(singer.path.display().to_string());
+                                            tracks[idx].singer = singer.name.clone();
+                                            tracks[idx].voicebank_path =
+                                                Some(singer.path.display().to_string());
                                             *active_track_index = idx;
                                             *singer_to_activate = Some((
                                                 idx,
@@ -777,31 +790,35 @@ pub fn draw_arrangement_view(
                                                         .size(9.0)
                                                         .color(theme.text_muted_c32()),
                                                 )
-                                                .on_hover_text(
+                                                .on_hover_text(lang.tr(
                                                     "Clique direito para resetar para 0 dB",
-                                                );
+                                                    "Right-click to reset to 0 dB",
+                                                ));
                                             if vol_lbl.clicked_by(egui::PointerButton::Secondary) {
-                                                track.volume_db = 0.0;
+                                                tracks[idx].volume_db = 0.0;
                                                 changed = true;
                                             }
                                             ui.spacing_mut().slider_width = 58.0;
+                                            let mut vol_db = tracks[idx].volume_db;
                                             let vol_resp = ui
                                                 .add(
-                                                    egui::Slider::new(
-                                                        &mut track.volume_db,
-                                                        -20.0..=6.0,
-                                                    )
-                                                    .show_value(false),
+                                                    egui::Slider::new(&mut vol_db, -20.0..=6.0)
+                                                        .show_value(false),
                                                 )
                                                 .on_hover_text(format!(
-                                                    "{:.1} dB (Clique direito para resetar)",
-                                                    track.volume_db
+                                                    "{:.1} dB ({})",
+                                                    vol_db,
+                                                    lang.tr(
+                                                        "Clique direito para resetar",
+                                                        "Right-click to reset"
+                                                    )
                                                 ));
                                             if vol_resp.changed() {
+                                                tracks[idx].volume_db = vol_db;
                                                 changed = true;
                                             }
                                             if vol_resp.clicked_by(egui::PointerButton::Secondary) {
-                                                track.volume_db = 0.0;
+                                                tracks[idx].volume_db = 0.0;
                                                 changed = true;
                                             }
 
@@ -812,36 +829,54 @@ pub fn draw_arrangement_view(
                                                             .size(9.0)
                                                             .color(theme.text_muted_c32()),
                                                     )
-                                                    .on_hover_text("Clique direito para centralizar");
+                                                    .on_hover_text(lang.tr(
+                                                        "Clique direito para centralizar",
+                                                        "Right-click to center",
+                                                    ));
                                                 if pan_lbl.clicked_by(egui::PointerButton::Secondary) {
-                                                    track.pan = 0.0;
+                                                    tracks[idx].pan = 0.0;
                                                     changed = true;
                                                 }
                                                 ui.spacing_mut().slider_width = 52.0;
+                                                let mut pan_val = tracks[idx].pan;
                                                 let pan_resp = ui
                                                     .add(
-                                                        egui::Slider::new(&mut track.pan, -1.0..=1.0)
+                                                        egui::Slider::new(&mut pan_val, -1.0..=1.0)
                                                             .show_value(false),
                                                     )
                                                     .on_hover_text(format!(
-                                                        "Pan: {:.2} (Clique direito para centralizar)",
-                                                        track.pan
+                                                        "Pan: {:.2} ({})",
+                                                        pan_val,
+                                                        lang.tr(
+                                                            "Clique direito para centralizar",
+                                                            "Right-click to center"
+                                                        )
                                                     ));
                                                 if pan_resp.changed() {
+                                                    tracks[idx].pan = pan_val;
                                                     changed = true;
                                                 }
                                                 if pan_resp.clicked_by(egui::PointerButton::Secondary) {
-                                                    track.pan = 0.0;
+                                                    tracks[idx].pan = 0.0;
                                                     changed = true;
                                                 }
                                             }
-                                            changed |= draw_track_bus_and_automation_controls(
-                                                ui,
-                                                track,
-                                                idx,
-                                                *playhead_ms,
-                                                theme,
-                                            );
+                                            if let Some(bus_action) =
+                                                draw_track_bus_and_automation_controls(
+                                                    ui,
+                                                    &tracks[idx],
+                                                    idx,
+                                                    *playhead_ms,
+                                                    theme,
+                                                    lang,
+                                                )
+                                            {
+                                                apply_track_bus_auto_action(
+                                                    &mut tracks[idx],
+                                                    bus_action,
+                                                );
+                                                changed = true;
+                                            }
                                         });
                                     },
                                 );
@@ -851,7 +886,7 @@ pub fn draw_arrangement_view(
                                         .iter()
                                         .filter(|wave| wave.track_index == idx)
                                         .filter_map(|wave| {
-                                            audio_part_level(wave, track, *playhead_ms)
+                                            audio_part_level(wave, &tracks[idx], *playhead_ms)
                                         })
                                         .fold(0.0f32, f32::max)
                                 } else {
@@ -945,7 +980,15 @@ pub fn draw_arrangement_view(
                                     solo: false,
                                     ..UTrack::default()
                                 });
-                                let wave = UWavePart::new(file_name, file_path_str, new_idx);
+                                let duration_ms = crate::audio::probe_audio_file(&file_path_str)
+                                .map(|info| info.duration_ms)
+                                .unwrap_or(0.0);
+                            let wave = UWavePart::with_duration(
+                                file_name,
+                                file_path_str,
+                                new_idx,
+                                duration_ms,
+                            );
                                 wave_parts.push(wave);
                                 *active_track_index = new_idx;
                                 changed = true;
@@ -1074,7 +1117,7 @@ pub fn draw_arrangement_view(
                         .horizontal_scroll_offset(*horizontal_scroll_offset)
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
-                                for (idx, _track) in tracks.iter_mut().enumerate() {
+                                for idx in 0..tracks.len() {
                                     let is_active = idx == *active_track_index;
                                     ui.push_id(("strip", idx), |ui| {
                                         let track_y_offset =
@@ -1232,19 +1275,19 @@ pub fn draw_arrangement_view(
                                                 }
                                             });
 
-                                        for (p_idx, part) in parts.iter_mut().enumerate() {
-                                            if part.track_index != idx {
+                                        for p_idx in 0..parts.len() {
+                                            if parts[p_idx].track_index != idx {
                                                 continue;
                                             }
-                                            let part_start_ms = part.position_ms;
+                                            let part_start_ms = parts[p_idx].position_ms;
                                             let is_part_selected = *active_part_index == Some(p_idx);
-                                            let note_end_ms = part
+                                            let note_end_ms = parts[p_idx]
                                                 .notes
                                                 .iter()
                                                 .map(|n| n.position_ms + n.duration_ms)
                                                 .fold(0.0f64, f64::max);
-                                            let part_duration_ms = if part.duration_ms > 0.0 {
-                                                part.effective_duration_ms()
+                                            let part_duration_ms = if parts[p_idx].duration_ms > 0.0 {
+                                                parts[p_idx].effective_duration_ms()
                                             } else {
                                                 note_end_ms.max(2000.0)
                                             };
@@ -1283,18 +1326,19 @@ pub fn draw_arrangement_view(
                                                     // press and must not be added every frame.
                                                     let delta_x =
                                                         ui.input(|input| input.pointer.delta().x);
-                                                    part.position_ms = move_clip_by_frame_delta(
-                                                        part.position_ms,
+                                                    let next_pos = move_clip_by_frame_delta(
+                                                        parts[p_idx].position_ms,
                                                         delta_x,
                                                         px_per_ms,
                                                     );
+                                                    parts[p_idx].position_ms = next_pos;
                                                     changed = true;
                                                 }
 
                                                 if part_resp.double_clicked() {
                                                     *active_track_index = idx;
                                                     *active_part_index = Some(p_idx);
-                                                    *playhead_ms = part.position_ms;
+                                                    *playhead_ms = parts[p_idx].position_ms;
                                                 }
 
                                                 let resize_rect = Rect::from_min_max(
@@ -1321,8 +1365,8 @@ pub fn draw_arrangement_view(
                                                     let new_duration = (part_duration_ms + delta_ms)
                                                         .max(note_end_ms)
                                                         .max(250.0);
-                                                    if (part.duration_ms - new_duration).abs() > 0.1 {
-                                                        part.duration_ms = new_duration;
+                                                    if (parts[p_idx].duration_ms - new_duration).abs() > 0.1 {
+                                                        parts[p_idx].duration_ms = new_duration;
                                                         changed = true;
                                                     }
                                                 }
@@ -1330,8 +1374,8 @@ pub fn draw_arrangement_view(
                                                     *active_track_index = idx;
                                                     *active_part_index = Some(p_idx);
                                                     let fitted_duration = note_end_ms.max(250.0);
-                                                    if (part.duration_ms - fitted_duration).abs() > 0.1 {
-                                                        part.duration_ms = fitted_duration;
+                                                    if (parts[p_idx].duration_ms - fitted_duration).abs() > 0.1 {
+                                                        parts[p_idx].duration_ms = fitted_duration;
                                                         changed = true;
                                                     }
                                                 }
@@ -1346,7 +1390,7 @@ pub fn draw_arrangement_view(
                                                         egui::RichText::new(format!(
                                                             "{}: {}",
                                                             lang.tr("Parte MIDI", "MIDI Part"),
-                                                            &part.name
+                                                            &parts[p_idx].name
                                                         ))
                                                         .strong()
                                                         .size(11.5)
@@ -1362,14 +1406,16 @@ pub fn draw_arrangement_view(
                                                             .size(10.0)
                                                             .color(theme.text_muted_c32()),
                                                         );
+                                                        let mut name_buf = parts[p_idx].name.clone();
                                                         let name_edit = ui.add(
                                                             egui::TextEdit::singleline(
-                                                                &mut part.name,
+                                                                &mut name_buf,
                                                             )
                                                             .desired_width(110.0)
                                                             .font(egui::FontId::proportional(11.0)),
                                                         );
                                                         if name_edit.changed() {
+                                                            parts[p_idx].name = name_buf;
                                                             changed = true;
                                                         }
                                                     });
@@ -1386,12 +1432,12 @@ pub fn draw_arrangement_view(
                                                                 .speed(0.1)
                                                                 .suffix(" s"),
                                                         ).changed() {
-                                                            part.duration_ms = duration_seconds * 1000.0;
+                                                            parts[p_idx].duration_ms = duration_seconds * 1000.0;
                                                             changed = true;
                                                         }
                                                     });
                                                     if ui.button(lang.tr("Ajustar ao conteúdo", "Fit to notes")).clicked() {
-                                                        part.duration_ms = note_end_ms.max(250.0);
+                                                        parts[p_idx].duration_ms = note_end_ms.max(250.0);
                                                         changed = true;
                                                         ui.close_menu();
                                                     }
@@ -1418,7 +1464,7 @@ pub fn draw_arrangement_view(
                                                         ))
                                                         .clicked()
                                                     {
-                                                        part.position_ms = 0.0;
+                                                        parts[p_idx].position_ms = 0.0;
                                                         changed = true;
                                                         ui.close_menu();
                                                     }
@@ -1435,7 +1481,7 @@ pub fn draw_arrangement_view(
                                                         ui.close_menu();
                                                     }
 
-                                                    if !part.notes.is_empty() {
+                                                    if !parts[p_idx].notes.is_empty() {
                                                         if ui
                                                             .button(lang.tr(
                                                                 "Limpar Todas as Notas",
@@ -1443,7 +1489,7 @@ pub fn draw_arrangement_view(
                                                             ))
                                                             .clicked()
                                                         {
-                                                            part.notes.clear();
+                                                            parts[p_idx].notes.clear();
                                                             changed = true;
                                                             ui.close_menu();
                                                         }
@@ -1510,7 +1556,7 @@ pub fn draw_arrangement_view(
                                                 ui.painter().text(
                                                     part_rect.min + Vec2::new(6.0, 2.0),
                                                     egui::Align2::LEFT_TOP,
-                                                    &part.name,
+                                                    &parts[p_idx].name,
                                                     egui::FontId::proportional(10.0),
                                                     ui.visuals().hyperlink_color,
                                                 );
@@ -1531,7 +1577,7 @@ pub fn draw_arrangement_view(
                                                     (part_rect.height() - 19.0).max(12.0);
 
                                                 let part_painter = ui.painter().with_clip_rect(part_rect);
-                                                for note in &part.notes {
+                                                for note in &parts[p_idx].notes {
                                                     let start_x = part_rect.min.x
                                                         + (note.position_ms * px_per_ms as f64)
                                                             as f32;
@@ -1623,8 +1669,8 @@ pub fn draw_arrangement_view(
                                                         track_index: src.track_index,
                                                         position_ms: split_at_ms,
                                                         duration_ms: right_duration,
-                                                        notes: right_notes,
-                                                        timbre_curve: right_timbre_curve,
+                                                        notes: right_notes.into(),
+                                                        timbre_curve: right_timbre_curve.into(),
                                                     };
                                                     parts.push(right_part);
                                                     changed = true;
@@ -1648,18 +1694,17 @@ pub fn draw_arrangement_view(
                                         let mut wave_to_duplicate: Option<usize> = None;
                                         let mut wave_to_split: Option<(usize, f64)> = None;
 
-                                        for (w_idx, wave) in wave_parts
-                                            .iter_mut()
-                                            .enumerate()
-                                            .filter(|(_, w)| w.track_index == idx)
-                                        {
-                                            let wave_dur = if wave.duration_ms > 0.0 {
-                                                wave.duration_ms
+                                        for w_idx in 0..wave_parts.len() {
+                                            if wave_parts[w_idx].track_index != idx {
+                                                continue;
+                                            }
+                                            let wave_dur = if wave_parts[w_idx].duration_ms > 0.0 {
+                                                wave_parts[w_idx].duration_ms
                                             } else {
                                                 if let Some(info) =
-                                                    crate::audio::probe_audio_file(&wave.file_path)
+                                                    crate::audio::probe_audio_file(&wave_parts[w_idx].file_path)
                                                 {
-                                                    wave.duration_ms = info.duration_ms;
+                                                    wave_parts[w_idx].duration_ms = info.duration_ms;
                                                     info.duration_ms
                                                 } else {
                                                     30_000.0
@@ -1667,7 +1712,7 @@ pub fn draw_arrangement_view(
                                             };
 
                                             let wave_x = strip_rect.min.x
-                                                + (wave.position_ms * px_per_ms as f64) as f32;
+                                                + (wave_parts[w_idx].position_ms * px_per_ms as f64) as f32;
                                             let wave_w = (wave_dur * px_per_ms as f64) as f32;
 
                                             let wave_rect = Rect::from_min_size(
@@ -1692,11 +1737,12 @@ pub fn draw_arrangement_view(
                                                     *active_track_index = idx;
                                                     let delta_x =
                                                         ui.input(|input| input.pointer.delta().x);
-                                                    wave.position_ms = move_clip_by_frame_delta(
-                                                        wave.position_ms,
+                                                    let next_pos = move_clip_by_frame_delta(
+                                                        wave_parts[w_idx].position_ms,
                                                         delta_x,
                                                         px_per_ms,
                                                     );
+                                                    wave_parts[w_idx].position_ms = next_pos;
                                                     changed = true;
                                                 }
 
@@ -1709,7 +1755,7 @@ pub fn draw_arrangement_view(
                                                         egui::RichText::new(format!(
                                                             "{}: {}",
                                                             lang.tr("Áudio", "Audio"),
-                                                            &wave.name
+                                                            &wave_parts[w_idx].name
                                                         ))
                                                         .strong()
                                                         .size(11.5)
@@ -1725,14 +1771,16 @@ pub fn draw_arrangement_view(
                                                             .size(10.0)
                                                             .color(theme.text_muted_c32()),
                                                         );
+                                                        let mut name_buf = wave_parts[w_idx].name.clone();
                                                         let name_edit = ui.add(
                                                             egui::TextEdit::singleline(
-                                                                &mut wave.name,
+                                                                &mut name_buf,
                                                             )
                                                             .desired_width(110.0)
                                                             .font(egui::FontId::proportional(11.0)),
                                                         );
                                                         if name_edit.changed() {
+                                                            wave_parts[w_idx].name = name_buf;
                                                             changed = true;
                                                         }
                                                     });
@@ -1746,15 +1794,17 @@ pub fn draw_arrangement_view(
                                                             .size(10.0)
                                                             .color(theme.text_muted_c32()),
                                                         );
+                                                        let mut vol_db = wave_parts[w_idx].volume_db;
                                                         let vol_edit = ui.add(
                                                             egui::Slider::new(
-                                                                &mut wave.volume_db,
+                                                                &mut vol_db,
                                                                 -30.0..=12.0,
                                                             )
                                                             .show_value(true)
                                                             .suffix(" dB"),
                                                         );
                                                         if vol_edit.changed() {
+                                                            wave_parts[w_idx].volume_db = vol_db;
                                                             changed = true;
                                                         }
                                                     });
@@ -1781,7 +1831,7 @@ pub fn draw_arrangement_view(
                                                         ))
                                                         .clicked()
                                                     {
-                                                        wave.position_ms = 0.0;
+                                                        wave_parts[w_idx].position_ms = 0.0;
                                                         changed = true;
                                                         ui.close_menu();
                                                     }
@@ -1798,9 +1848,9 @@ pub fn draw_arrangement_view(
                                                         ui.close_menu();
                                                     }
 
-                                                    if !wave.file_path.is_empty() {
+                                                    if !wave_parts[w_idx].file_path.is_empty() {
                                                         let file_path_clone =
-                                                            wave.file_path.clone();
+                                                            wave_parts[w_idx].file_path.clone();
                                                         if ui
                                                             .button(lang.tr(
                                                                 "Revelar Arquivo de Áudio",
@@ -1891,7 +1941,7 @@ pub fn draw_arrangement_view(
                                                     // transients readable at both zoom levels and
                                                     // avoids the misleading synthetic waveform.
                                                     if let Some(preview) =
-                                                        cached_waveform(&wave.file_path)
+                                                        cached_waveform(&wave_parts[w_idx].file_path)
                                                     {
                                                         let center_y = wave_rect.center().y + 3.0;
                                                         let half_h =
@@ -1925,12 +1975,12 @@ pub fn draw_arrangement_view(
                                                             let clip_end_ms = wave_dur
                                                                 * (b + 1) as f64
                                                                 / pixels as f64;
-                                                            let source_start_ms = (wave
+                                                            let source_start_ms = (wave_parts[w_idx]
                                                                 .file_offset_ms
                                                                 + clip_start_ms)
                                                                 .clamp(0.0, preview.duration_ms);
                                                             let source_end_ms =
-                                                                (wave.file_offset_ms + clip_end_ms)
+                                                                (wave_parts[w_idx].file_offset_ms + clip_end_ms)
                                                                     .clamp(
                                                                         source_start_ms,
                                                                         preview.duration_ms,
@@ -1987,7 +2037,7 @@ pub fn draw_arrangement_view(
                                                     egui::Align2::LEFT_TOP,
                                                     format!(
                                                         "[Áudio] {} [{:02}:{:02}]",
-                                                        &wave.name, mins, secs
+                                                        &wave_parts[w_idx].name, mins, secs
                                                     ),
                                                     egui::FontId::proportional(10.0),
                                                     ui.visuals().hyperlink_color,

@@ -81,6 +81,15 @@ impl KamafeuStudioApp {
         self.config.dsp.default_wavtool = self.selected_wavtool.clone();
         self.config.dsp.custom_resampler_path = self.custom_resampler_path.clone();
         self.config.dsp.custom_wavtool_path = self.custom_wavtool_path.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(ref path) = self.custom_resampler_path {
+                crate::drivers::process::prewarm_wine_if_needed(path);
+            }
+            if let Some(ref path) = self.custom_wavtool_path {
+                crate::drivers::process::prewarm_wine_if_needed(path);
+            }
+        }
         self.config.vocal_render = self.vocal_mode_params.clone();
         if let Some(voicebank) = &self.voicebank {
             self.config

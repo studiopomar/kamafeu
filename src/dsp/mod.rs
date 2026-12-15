@@ -1,5 +1,23 @@
 pub mod autopitch;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod autopitch_onnx;
+#[cfg(target_arch = "wasm32")]
+pub mod autopitch_onnx {
+    use crate::project::model::UNote;
+    use std::path::Path;
+
+    pub fn clear_session_cache() {}
+
+    pub fn apply(
+        _notes: &mut [UNote],
+        _selected: Option<&[usize]>,
+        _bpm: f64,
+        _model_path: &Path,
+        _vocab_path: Option<&Path>,
+    ) -> Result<usize, String> {
+        Err("AutoPitch ONNX não está disponível no navegador (WebAssembly).".to_string())
+    }
+}
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub mod catalina;
 pub mod envelope;

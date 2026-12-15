@@ -1,6 +1,6 @@
-use crate::dsp::pitch::midi_to_note_name;
-use crate::dsp::pitch_bend::PitchBendSolver;
-use crate::project::model::{
+use kamafeu_model::midi_to_note_name;
+use kamafeu_model::PitchBendSolver;
+use kamafeu_model::{
     UNote, UPhonemeOverride, UPitchBend, UPitchBendPoint, UProject, UTrack, UVoicePart,
 };
 use std::fs;
@@ -26,7 +26,7 @@ impl UstxFormat {
         }
         if let Ok(notes) = serde_json::from_str::<Vec<UNote>>(clean_content) {
             let mut project = UProject::default();
-            project.parts[0].notes = notes;
+            project.parts[0].notes = notes.into();
             return Ok(project);
         }
 
@@ -216,7 +216,7 @@ impl UstxFormat {
                                         y_item.as_str().map(str::to_string).or_else(|| {
                                             y_item.as_i64().map(|idx| format!("Color {idx}"))
                                         });
-                                    part.timbre_curve.push(crate::project::model::UTimbrePoint {
+                                    part.timbre_curve.push(kamafeu_model::UTimbrePoint {
                                         time_offset_ms: pos_ms,
                                         timbre: color_label,
                                         weight: 1.0,
@@ -333,8 +333,7 @@ impl UstxFormat {
                                     ..UPhonemeOverride::default()
                                 };
                                 if let Some(envelope_value) = override_value.get("envelope") {
-                                    let mut envelope =
-                                        crate::dsp::envelope::UtauEnvelope::default();
+                                    let mut envelope = kamafeu_model::UtauEnvelope::default();
                                     let fields = [
                                         ("p1", &mut envelope.p1),
                                         ("p2", &mut envelope.p2),
@@ -356,7 +355,7 @@ impl UstxFormat {
                                     item.envelope = Some(envelope);
                                 }
                                 if let Some(vibrato_value) = override_value.get("vibrato") {
-                                    let mut vibrato = crate::dsp::pitch::VibratoParam::default();
+                                    let mut vibrato = kamafeu_model::VibratoParam::default();
                                     let fields = [
                                         ("length", &mut vibrato.length_pct),
                                         ("period", &mut vibrato.period_ms),
@@ -628,7 +627,7 @@ impl UstxFormat {
                                 .max(1.0);
                             let portamento_shape = final_points[0].shape.clone();
                             u_note.pitch_bend = UPitchBend {
-                                points: final_points,
+                                points: final_points.into(),
                                 snap_first,
                                 portamento_start_ms,
                                 portamento_length_ms,
@@ -675,226 +674,214 @@ impl UstxFormat {
             phonemizer: root_phonemizer,
             resampler: root_resampler,
             wavtool: root_wavtool,
-            tracks,
-            parts,
+            tracks: tracks.into(),
+            parts: parts.into(),
             ..UProject::default()
         })
     }
 
-    pub fn phonemizer_mode_to_openutau_name(
-        mode: crate::phonemizer::PhonemizerMode,
-    ) -> &'static str {
+    pub fn phonemizer_mode_to_openutau_name(mode: kamafeu_model::PhonemizerMode) -> &'static str {
         match mode {
-            crate::phonemizer::PhonemizerMode::None => "OpenUtau.Core.DefaultPhonemizer",
-            crate::phonemizer::PhonemizerMode::BasicCV => {
+            kamafeu_model::PhonemizerMode::None => "OpenUtau.Core.DefaultPhonemizer",
+            kamafeu_model::PhonemizerMode::BasicCV => {
                 "OpenUtau.Plugin.Builtin.JapaneseBasicPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::VCV => {
-                "OpenUtau.Plugin.Builtin.JapaneseVCVPhonemizer"
-            }
-            crate::phonemizer::PhonemizerMode::CVVC => {
-                "OpenUtau.Plugin.Builtin.JapaneseCVVCPhonemizer"
-            }
-            crate::phonemizer::PhonemizerMode::JapanesePresamp => {
+            kamafeu_model::PhonemizerMode::VCV => "OpenUtau.Plugin.Builtin.JapaneseVCVPhonemizer",
+            kamafeu_model::PhonemizerMode::CVVC => "OpenUtau.Plugin.Builtin.JapaneseCVVCPhonemizer",
+            kamafeu_model::PhonemizerMode::JapanesePresamp => {
                 "OpenUtau.Plugin.Builtin.JapanesePresampPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::EnglishArpasing => {
+            kamafeu_model::PhonemizerMode::EnglishArpasing => {
                 "OpenUtau.Plugin.Builtin.ArpasingPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::EnglishArpasingPlus => {
+            kamafeu_model::PhonemizerMode::EnglishArpasingPlus => {
                 "OpenUtau.Plugin.Builtin.ArpasingPlusPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::EnglishVCCV => {
+            kamafeu_model::PhonemizerMode::EnglishVCCV => {
                 "OpenUtau.Plugin.Builtin.EnglishVCCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::EnglishG2P => {
-                "OpenUtau.Plugin.Builtin.EnG2pPhonemizer"
-            }
-            crate::phonemizer::PhonemizerMode::EnglishXSampa => {
+            kamafeu_model::PhonemizerMode::EnglishG2P => "OpenUtau.Plugin.Builtin.EnG2pPhonemizer",
+            kamafeu_model::PhonemizerMode::EnglishXSampa => {
                 "OpenUtau.Plugin.Builtin.EnXSampaPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::EnglishCpV => {
+            kamafeu_model::PhonemizerMode::EnglishCpV => {
                 "OpenUtau.Plugin.Builtin.EnglishCpVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::FrenchCMUSphinx => {
+            kamafeu_model::PhonemizerMode::FrenchCMUSphinx => {
                 "OpenUtau.Plugin.Builtin.FrenchCMUSphinxPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::FrenchCVVC => {
+            kamafeu_model::PhonemizerMode::FrenchCVVC => {
                 "OpenUtau.Plugin.Builtin.FrenchCVVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::FrenchVCCV => {
+            kamafeu_model::PhonemizerMode::FrenchVCCV => {
                 "OpenUtau.Plugin.Builtin.FrenchVCCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::RussianCVC => {
+            kamafeu_model::PhonemizerMode::RussianCVC => {
                 "OpenUtau.Plugin.Builtin.RussianCVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::RussianVCCV => {
+            kamafeu_model::PhonemizerMode::RussianVCCV => {
                 "OpenUtau.Plugin.Builtin.RussianVCCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::SpanishMakkusan => {
+            kamafeu_model::PhonemizerMode::SpanishMakkusan => {
                 "OpenUtau.Plugin.Builtin.SpanishMakkusanPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::SpanishSyllable => {
+            kamafeu_model::PhonemizerMode::SpanishSyllable => {
                 "OpenUtau.Plugin.Builtin.SpanishSyllableBasedPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::SpanishVCCV => {
+            kamafeu_model::PhonemizerMode::SpanishVCCV => {
                 "OpenUtau.Plugin.Builtin.SpanishVCCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::ChineseCVV => {
+            kamafeu_model::PhonemizerMode::ChineseCVV => {
                 "OpenUtau.Plugin.Builtin.ChineseCVVMonophonePhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::ChineseCVVPlus => {
+            kamafeu_model::PhonemizerMode::ChineseCVVPlus => {
                 "OpenUtau.Plugin.Builtin.ChineseCVVPlusPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::ChineseCVVC => {
+            kamafeu_model::PhonemizerMode::ChineseCVVC => {
                 "OpenUtau.Plugin.Builtin.ChineseCVVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::ChineseVCV => {
+            kamafeu_model::PhonemizerMode::ChineseVCV => {
                 "OpenUtau.Plugin.Builtin.ChineseVCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::CantoneseSyo => {
+            kamafeu_model::PhonemizerMode::CantoneseSyo => {
                 "OpenUtau.Plugin.Builtin.CantoneseSyoPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::CantoneseCVVC => {
+            kamafeu_model::PhonemizerMode::CantoneseCVVC => {
                 "OpenUtau.Plugin.Builtin.CantoneseCVVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::KoreanCV => {
-                "OpenUtau.Plugin.Builtin.KoreanCVPhonemizer"
-            }
-            crate::phonemizer::PhonemizerMode::KoreanCVC => {
+            kamafeu_model::PhonemizerMode::KoreanCV => "OpenUtau.Plugin.Builtin.KoreanCVPhonemizer",
+            kamafeu_model::PhonemizerMode::KoreanCVC => {
                 "OpenUtau.Plugin.Builtin.KoreanCVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::KoreanVCV => {
+            kamafeu_model::PhonemizerMode::KoreanVCV => {
                 "OpenUtau.Plugin.Builtin.KoreanVCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::KoreanCVVC
-            | crate::phonemizer::PhonemizerMode::KoreanCVVCStandard => {
+            kamafeu_model::PhonemizerMode::KoreanCVVC
+            | kamafeu_model::PhonemizerMode::KoreanCVVCStandard => {
                 "OpenUtau.Plugin.Builtin.KoreanCVVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::KoreanCVCCV => {
+            kamafeu_model::PhonemizerMode::KoreanCVCCV => {
                 "OpenUtau.Plugin.Builtin.KoreanCVCCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::KoreanCBNN => {
+            kamafeu_model::PhonemizerMode::KoreanCBNN => {
                 "OpenUtau.Plugin.Builtin.KoreanCBNNPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::PortugueseBrapaVCCV => {
+            kamafeu_model::PhonemizerMode::PortugueseBrapaVCCV => {
                 "OpenUtau.Plugin.Builtin.PortugueseBrapaVCCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::PortugueseBrazilianCVC => {
+            kamafeu_model::PhonemizerMode::PortugueseBrazilianCVC => {
                 "OpenUtau.Plugin.Builtin.BrazilianPortugueseCVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::PortugueseBrapaCVC => {
+            kamafeu_model::PhonemizerMode::PortugueseBrapaCVC => {
                 "OpenUtau.Plugin.Builtin.PortugueseBrapaCVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::PortugueseCVVC => {
+            kamafeu_model::PhonemizerMode::PortugueseCVVC => {
                 "OpenUtau.Plugin.Builtin.PortugueseCVVCPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::PortugueseVCV => {
+            kamafeu_model::PhonemizerMode::PortugueseVCV => {
                 "OpenUtau.Plugin.Builtin.PortugueseVCVPhonemizer"
             }
-            crate::phonemizer::PhonemizerMode::PortugueseG2P => {
+            kamafeu_model::PhonemizerMode::PortugueseG2P => {
                 "OpenUtau.Plugin.Builtin.PortugueseG2pPhonemizer"
             }
             _ => "Kamafeu.Phonemizer.LanguageG2P",
         }
     }
 
-    pub fn openutau_name_to_phonemizer_mode(
-        name: &str,
-    ) -> Option<crate::phonemizer::PhonemizerMode> {
+    pub fn openutau_name_to_phonemizer_mode(name: &str) -> Option<kamafeu_model::PhonemizerMode> {
         let n = name.to_lowercase();
         if n.contains("japanesepresamp") {
             // Preserve the concrete OpenUtau family. Presamp changes alias
             // selection through the voicebank configuration, so collapsing it
             // to the generic VCV mode would lose the user's selected class.
-            Some(crate::phonemizer::PhonemizerMode::JapanesePresamp)
+            Some(kamafeu_model::PhonemizerMode::JapanesePresamp)
         } else if n.contains("japanesecvvc")
             || n.contains("ja cvvc")
             || (n.contains("cvvc") && n.contains("ja"))
         {
-            Some(crate::phonemizer::PhonemizerMode::CVVC)
+            Some(kamafeu_model::PhonemizerMode::CVVC)
         } else if n.contains("japanesevcv")
             || n.contains("ja vcv")
             || (n.contains("vcv") && n.contains("ja"))
         {
-            Some(crate::phonemizer::PhonemizerMode::VCV)
+            Some(kamafeu_model::PhonemizerMode::VCV)
         } else if n.contains("japanesebasic")
             || n.contains("ja cv")
             || (n.contains("basic") && n.contains("ja"))
         {
-            Some(crate::phonemizer::PhonemizerMode::BasicCV)
+            Some(kamafeu_model::PhonemizerMode::BasicCV)
         } else if n.contains("japanesevccv") {
-            Some(crate::phonemizer::PhonemizerMode::JapanesePresamp)
+            Some(kamafeu_model::PhonemizerMode::JapanesePresamp)
         } else if n.contains("brazilianportuguesecvc") || n.contains("pt-br cvc") {
-            Some(crate::phonemizer::PhonemizerMode::PortugueseBrazilianCVC)
+            Some(kamafeu_model::PhonemizerMode::PortugueseBrazilianCVC)
         } else if n.contains("portuguesebrapavccv")
             || n.contains("brapa vccv")
             || (n.contains("brapa") && n.contains("vccv"))
         {
-            Some(crate::phonemizer::PhonemizerMode::PortugueseBrapaVCCV)
+            Some(kamafeu_model::PhonemizerMode::PortugueseBrapaVCCV)
         } else if n.contains("portuguesebrapacvc") || n.contains("brapa cvc") || n.contains("brapa")
         {
-            Some(crate::phonemizer::PhonemizerMode::PortugueseBrapaCVC)
+            Some(kamafeu_model::PhonemizerMode::PortugueseBrapaCVC)
         } else if n.contains("portuguesecvvc") || n.contains("pt cvvc") {
-            Some(crate::phonemizer::PhonemizerMode::PortugueseCVVC)
+            Some(kamafeu_model::PhonemizerMode::PortugueseCVVC)
         } else if n.contains("portuguesevcv") || n.contains("pt vcv") {
-            Some(crate::phonemizer::PhonemizerMode::PortugueseVCV)
+            Some(kamafeu_model::PhonemizerMode::PortugueseVCV)
         } else if n.contains("portugueseg2p") || n.contains("pt g2p") {
-            Some(crate::phonemizer::PhonemizerMode::PortugueseG2P)
+            Some(kamafeu_model::PhonemizerMode::PortugueseG2P)
         } else if n.contains("arpasingplus") || n.contains("en arpa+") {
-            Some(crate::phonemizer::PhonemizerMode::EnglishArpasingPlus)
+            Some(kamafeu_model::PhonemizerMode::EnglishArpasingPlus)
         } else if n.contains("enxsampa") || n.contains("x-sampa") || n.contains("en x-sampa") {
-            Some(crate::phonemizer::PhonemizerMode::EnglishXSampa)
+            Some(kamafeu_model::PhonemizerMode::EnglishXSampa)
         } else if n.contains("englishcpv") || n.contains("en c+v") {
-            Some(crate::phonemizer::PhonemizerMode::EnglishCpV)
+            Some(kamafeu_model::PhonemizerMode::EnglishCpV)
         } else if n.contains("enarpasing") || n.contains("arpasing") || n.contains("arpa") {
-            Some(crate::phonemizer::PhonemizerMode::EnglishArpasing)
+            Some(kamafeu_model::PhonemizerMode::EnglishArpasing)
         } else if n.contains("envccv") || n.contains("en vccv") {
-            Some(crate::phonemizer::PhonemizerMode::EnglishVCCV)
+            Some(kamafeu_model::PhonemizerMode::EnglishVCCV)
         } else if n.contains("eng2p") || n.contains("en g2p") {
-            Some(crate::phonemizer::PhonemizerMode::EnglishG2P)
+            Some(kamafeu_model::PhonemizerMode::EnglishG2P)
         } else if n.contains("frenchcmusphinx") || n.contains("fr sphinx") {
-            Some(crate::phonemizer::PhonemizerMode::FrenchCMUSphinx)
+            Some(kamafeu_model::PhonemizerMode::FrenchCMUSphinx)
         } else if n.contains("frenchcvvc") || n.contains("fr cvvc") {
-            Some(crate::phonemizer::PhonemizerMode::FrenchCVVC)
+            Some(kamafeu_model::PhonemizerMode::FrenchCVVC)
         } else if n.contains("frenchvccv") || n.contains("fr vccv") {
-            Some(crate::phonemizer::PhonemizerMode::FrenchVCCV)
+            Some(kamafeu_model::PhonemizerMode::FrenchVCCV)
         } else if n.contains("russiancvc") || n.contains("ru cvc") {
-            Some(crate::phonemizer::PhonemizerMode::RussianCVC)
+            Some(kamafeu_model::PhonemizerMode::RussianCVC)
         } else if n.contains("russianvccv") || n.contains("ru vccv") {
-            Some(crate::phonemizer::PhonemizerMode::RussianVCCV)
+            Some(kamafeu_model::PhonemizerMode::RussianVCCV)
         } else if n.contains("spanishmakkusan") || n.contains("es makku") {
-            Some(crate::phonemizer::PhonemizerMode::SpanishMakkusan)
+            Some(kamafeu_model::PhonemizerMode::SpanishMakkusan)
         } else if n.contains("spanishsyllable") || n.contains("es syl") {
-            Some(crate::phonemizer::PhonemizerMode::SpanishSyllable)
+            Some(kamafeu_model::PhonemizerMode::SpanishSyllable)
         } else if n.contains("spanishvccv") || n.contains("es vccv") {
-            Some(crate::phonemizer::PhonemizerMode::SpanishVCCV)
+            Some(kamafeu_model::PhonemizerMode::SpanishVCCV)
         } else if n.contains("chinesecvvplus") || n.contains("zh cvv+") {
-            Some(crate::phonemizer::PhonemizerMode::ChineseCVVPlus)
+            Some(kamafeu_model::PhonemizerMode::ChineseCVVPlus)
         } else if n.contains("chinesecvvc") || n.contains("zh cvvc") {
-            Some(crate::phonemizer::PhonemizerMode::ChineseCVVC)
+            Some(kamafeu_model::PhonemizerMode::ChineseCVVC)
         } else if n.contains("chinesecvv") || n.contains("zh cvv") {
-            Some(crate::phonemizer::PhonemizerMode::ChineseCVV)
+            Some(kamafeu_model::PhonemizerMode::ChineseCVV)
         } else if n.contains("chinesevcv") || n.contains("zh vcv") {
-            Some(crate::phonemizer::PhonemizerMode::ChineseVCV)
+            Some(kamafeu_model::PhonemizerMode::ChineseVCV)
         } else if n.contains("cantonesesyo") || n.contains("zh-yue syo") {
-            Some(crate::phonemizer::PhonemizerMode::CantoneseSyo)
+            Some(kamafeu_model::PhonemizerMode::CantoneseSyo)
         } else if n.contains("cantonesecvvc") || n.contains("zh-yue cvvc") {
-            Some(crate::phonemizer::PhonemizerMode::CantoneseCVVC)
+            Some(kamafeu_model::PhonemizerMode::CantoneseCVVC)
         } else if n.contains("koreancvccv") || n.contains("ko cvccv") {
-            Some(crate::phonemizer::PhonemizerMode::KoreanCVCCV)
+            Some(kamafeu_model::PhonemizerMode::KoreanCVCCV)
         } else if n.contains("koreancbnn") || n.contains("ko cbnn") {
-            Some(crate::phonemizer::PhonemizerMode::KoreanCBNN)
+            Some(kamafeu_model::PhonemizerMode::KoreanCBNN)
         } else if n.contains("koreancvvc") || n.contains("ko cvvc") {
-            Some(crate::phonemizer::PhonemizerMode::KoreanCVVC)
+            Some(kamafeu_model::PhonemizerMode::KoreanCVVC)
         } else if n.contains("koreancvc") || n.contains("ko cvc") {
-            Some(crate::phonemizer::PhonemizerMode::KoreanCVC)
+            Some(kamafeu_model::PhonemizerMode::KoreanCVC)
         } else if n.contains("koreanvcv") || n.contains("ko vcv") {
-            Some(crate::phonemizer::PhonemizerMode::KoreanVCV)
+            Some(kamafeu_model::PhonemizerMode::KoreanVCV)
         } else if n.contains("koreancv") || n.contains("ko cv") {
-            Some(crate::phonemizer::PhonemizerMode::KoreanCV)
+            Some(kamafeu_model::PhonemizerMode::KoreanCV)
         } else if n.contains("default") || n.contains("none") || n.contains("raw") {
-            Some(crate::phonemizer::PhonemizerMode::None)
+            Some(kamafeu_model::PhonemizerMode::None)
         } else {
             None
         }
@@ -1017,7 +1004,7 @@ impl UstxFormat {
                         let note_phonemizer = note
                             .phonemizer_override
                             .as_deref()
-                            .and_then(crate::phonemizer::PhonemizerMode::from_name)
+                            .and_then(kamafeu_model::PhonemizerMode::from_name)
                             .map(Self::phonemizer_mode_to_openutau_name);
                         let mut phoneme_expressions = vec![
                             serde_json::json!({ "index": 0, "abbr": "vel", "value": note.expressions.consonant_velocity }),
@@ -1121,7 +1108,7 @@ impl UstxFormat {
             "voice_parts": parts,
         });
         let yaml_str = yaml_serde::to_string(&document)?;
-        fs::write(path, yaml_str)?;
+        super::write_atomic(path, yaml_str)?;
         Ok(())
     }
 }
@@ -1136,13 +1123,13 @@ mod tests {
             UstxFormat::openutau_name_to_phonemizer_mode(
                 "OpenUtau.Plugin.Builtin.JapanesePresampPhonemizer"
             ),
-            Some(crate::phonemizer::PhonemizerMode::JapanesePresamp)
+            Some(kamafeu_model::PhonemizerMode::JapanesePresamp)
         );
     }
 
     #[test]
     fn preserves_openutau_builtin_phonemizer_contracts() {
-        use crate::phonemizer::PhonemizerMode;
+        use kamafeu_model::PhonemizerMode;
 
         let cases = [
             (PhonemizerMode::JapanesePresamp, "JapanesePresampPhonemizer"),
@@ -1286,25 +1273,25 @@ voice_parts:
         let proj = UProject {
             name: "Phonemizer Test".to_string(),
             bpm: 130.0,
-            phonemizer: Some(crate::phonemizer::PhonemizerMode::CVVC),
+            phonemizer: Some(kamafeu_model::PhonemizerMode::CVVC),
             resampler: Some("straycat".to_string()),
             wavtool: Some("wavtool-yawu".to_string()),
-            tracks: vec![UTrack {
+            tracks: kamafeu_model::SharedVec::from(vec![UTrack {
                 name: "Lead".to_string(),
                 singer: "Kitsune".to_string(),
-                phonemizer: Some(crate::phonemizer::PhonemizerMode::CVVC),
+                phonemizer: Some(kamafeu_model::PhonemizerMode::CVVC),
                 resampler: Some("straycat".to_string()),
                 wavtool: Some("wavtool-yawu".to_string()),
                 ..UTrack::default()
-            }],
-            parts: vec![UVoicePart {
+            }]),
+            parts: kamafeu_model::SharedVec::from(vec![UVoicePart {
                 name: "Part 1".to_string(),
                 track_index: 0,
                 position_ms: 0.0,
                 duration_ms: 0.0,
-                notes: vec![UNote::new("ka", "C4", 0.0, 480.0)],
-                timbre_curve: Vec::new(),
-            }],
+                notes: kamafeu_model::SharedVec::from(vec![UNote::new("ka", "C4", 0.0, 480.0)]),
+                timbre_curve: kamafeu_model::SharedVec::new(),
+            }]),
             ..UProject::default()
         };
 
@@ -1316,15 +1303,12 @@ voice_parts:
 
         assert_eq!(loaded.name, "Phonemizer Test");
         assert_eq!(loaded.bpm, 130.0);
-        assert_eq!(
-            loaded.phonemizer,
-            Some(crate::phonemizer::PhonemizerMode::CVVC)
-        );
+        assert_eq!(loaded.phonemizer, Some(kamafeu_model::PhonemizerMode::CVVC));
         assert_eq!(loaded.resampler.as_deref(), Some("straycat"));
         assert_eq!(loaded.wavtool.as_deref(), Some("wavtool-yawu"));
         assert_eq!(
             loaded.tracks[0].phonemizer,
-            Some(crate::phonemizer::PhonemizerMode::CVVC)
+            Some(kamafeu_model::PhonemizerMode::CVVC)
         );
         assert_eq!(loaded.tracks[0].resampler.as_deref(), Some("straycat"));
         assert_eq!(loaded.tracks[0].wavtool.as_deref(), Some("wavtool-yawu"));
@@ -1369,14 +1353,17 @@ voice_parts:
         let mut project = UProject {
             name: "Multitrack".to_string(),
             bpm: 120.0,
-            tracks: vec![
+            tracks: kamafeu_model::SharedVec::from(vec![
                 UTrack::default(),
                 UTrack {
                     name: "Harmony".to_string(),
                     ..UTrack::default()
                 },
-            ],
-            parts: vec![UVoicePart::new("Lead", 0), UVoicePart::new("Harmony", 1)],
+            ]),
+            parts: kamafeu_model::SharedVec::from(vec![
+                UVoicePart::new("Lead", 0),
+                UVoicePart::new("Harmony", 1),
+            ]),
             ..UProject::default()
         };
         project.parts[0]
@@ -1506,15 +1493,12 @@ voice_parts:
             for f in paths_env.split(':') {
                 if std::path::Path::new(f).exists() {
                     if let Ok(proj) = UstxFormat::load_file(f) {
-                        crate::terminal_log::debug(
-                            "USTX",
-                            format!(
-                                "loaded {}: name={}, bpm={}, parts={}",
-                                f,
-                                proj.name,
-                                proj.bpm,
-                                proj.parts.len()
-                            ),
+                        eprintln!(
+                            "[USTX] loaded {}: name={}, bpm={}, parts={}",
+                            f,
+                            proj.name,
+                            proj.bpm,
+                            proj.parts.len()
                         );
                         let total_pitch_points: usize = proj
                             .parts
@@ -1522,10 +1506,7 @@ voice_parts:
                             .flat_map(|p| &p.notes)
                             .map(|n| n.pitch_bend.points.len())
                             .sum();
-                        crate::terminal_log::debug(
-                            "USTX",
-                            format!("pitch bend points parsed: {total_pitch_points}"),
-                        );
+                        eprintln!("[USTX] pitch bend points parsed: {total_pitch_points}");
                     }
                 }
             }

@@ -13,60 +13,70 @@ pub use crate::renderer::RenderOptions as VocalModeParams;
 use eframe::egui::{self, Color32, Frame, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 use std::path::PathBuf;
 
+/// Borrowed state passed into [`draw_unified_panel`], replacing a 36-parameter signature.
+pub struct UnifiedPanelContext<'a> {
+    pub theme: &'a ThemeConfig,
+    pub lang: crate::config::AppLanguage,
+    pub voicebank: Option<&'a Voicebank>,
+    pub active_native_singer: Option<&'a crate::oto::SingerInfo>,
+    pub active_track_info: Option<(usize, &'a str, [u8; 3])>,
+    pub recent_voicebanks: &'a [PathBuf],
+    pub singers_list: &'a [crate::oto::SingerInfo],
+    pub singer_search_query: &'a mut String,
+    pub singers_paths: &'a mut Vec<PathBuf>,
+    pub vocal_mode_params: &'a mut VocalModeParams,
+    pub selected_note_idx: Option<usize>,
+    pub notes: &'a mut [UNote],
+    pub selected_indices: &'a std::collections::HashSet<usize>,
+    pub selected_ruler_alias: Option<&'a str>,
+    pub active_tab: &'a mut RightSidebarTab,
+    pub phoneme_state: &'a mut PhonemePaletteState,
+    pub render_threads: &'a mut u32,
+    pub sample_rate: &'a mut u32,
+    pub selected_resampler: &'a mut String,
+    pub selected_wavtool: &'a mut String,
+    pub custom_resampler_path: &'a mut Option<PathBuf>,
+    pub custom_wavtool_path: &'a mut Option<PathBuf>,
+    pub discord_rpc_enabled: &'a mut bool,
+    pub playhead_ms: f64,
+    pub is_playing: bool,
+    pub animate_controls: bool,
+}
+
+/// User-triggered actions collected during [`draw_unified_panel`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UnifiedPanelActions {
+    /// `Some(Some(path))` loads a specific voicebank; `Some(None)` opens the folder chooser.
+    pub load_voicebank: Option<Option<PathBuf>>,
+    pub add_singers_dir: bool,
+    pub reload_singers: bool,
+    pub open_gallery: bool,
+    pub preview_phoneme: Option<String>,
+    pub insert_phoneme: Option<String>,
+}
+
 pub fn draw_unified_panel(
     ui: &mut egui::Ui,
-    theme: &ThemeConfig,
-    lang: crate::config::AppLanguage,
-    voicebank: Option<&Voicebank>,
-    active_native_singer: Option<&crate::oto::SingerInfo>,
-    active_track_info: Option<(usize, &str, [u8; 3])>,
-    recent_voicebanks: &[PathBuf],
-    singers_list: &[crate::oto::SingerInfo],
-    singer_search_query: &mut String,
-    singers_paths: &mut Vec<PathBuf>,
-    vocal_mode_params: &mut VocalModeParams,
-    selected_note_idx: Option<usize>,
-    notes: &mut [UNote],
-    selected_indices: &std::collections::HashSet<usize>,
-    selected_ruler_alias: Option<&str>,
-    active_tab: &mut RightSidebarTab,
-    phoneme_state: &mut PhonemePaletteState,
-    render_threads: &mut u32,
-    sample_rate: &mut u32,
-    selected_resampler: &mut String,
-    selected_wavtool: &mut String,
-    custom_resampler_path: &mut Option<PathBuf>,
-    custom_wavtool_path: &mut Option<PathBuf>,
-    discord_rpc_enabled: &mut bool,
-    playhead_ms: f64,
-    is_playing: bool,
-    animate_controls: bool,
-    on_load_vb: &mut dyn FnMut(Option<PathBuf>),
-    on_add_singers_dir: &mut dyn FnMut(),
-    on_reload_singers: &mut dyn FnMut(),
-    on_open_gallery: &mut dyn FnMut(),
-    on_preview_phoneme: &mut dyn FnMut(&str),
-    on_insert_phoneme: &mut dyn FnMut(&str),
-    on_edit_phoneme: &mut dyn FnMut(&str),
-    on_edit_selected_ruler_alias: &mut dyn FnMut(),
-) {
+    ctx: &mut UnifiedPanelContext<'_>,
+) -> UnifiedPanelActions {
+    let mut actions = UnifiedPanelActions::default();
     let compact = !crate::gui::touch_first_layout(ui.ctx());
     ui.vertical(|ui| {
         draw_context_header(
             ui,
-            theme,
-            lang,
-            voicebank,
-            active_native_singer,
-            active_track_info,
-            selected_note_idx,
-            selected_indices,
-            selected_ruler_alias,
+            ctx.theme,
+            ctx.lang,
+            ctx.voicebank,
+            ctx.active_native_singer,
+            ctx.active_track_info,
+            ctx.selected_note_idx,
+            ctx.selected_indices,
+            ctx.selected_ruler_alias,
             compact,
         );
         ui.add_space(4.0);
 
-        draw_group_tabs(ui, theme, lang, active_tab);
+        draw_group_tabs(ui, ctx.theme, ctx.lang, ctx.active_tab);
         ui.add_space(5.0);
 
         egui::ScrollArea::vertical()
@@ -75,145 +85,181 @@ pub fn draw_unified_panel(
             .show(ui, |ui| {
                 draw_pinned_formant_editor(
                     ui,
-                    theme,
-                    lang,
-                    voicebank,
-                    selected_note_idx,
-                    notes,
-                    selected_ruler_alias,
-                    selected_resampler,
-                    playhead_ms,
-                    is_playing,
-                    animate_controls,
+                    ctx.theme,
+                    ctx.lang,
+                    ctx.voicebank,
+                    ctx.selected_note_idx,
+                    ctx.notes,
+                    ctx.selected_ruler_alias,
+                    ctx.selected_resampler,
+                    ctx.playhead_ms,
+                    ctx.is_playing,
+                    ctx.animate_controls,
                 );
                 ui.add_space(7.0);
 
-                match inspector_group(*active_tab) {
+                match inspector_group(*ctx.active_tab) {
                     InspectorGroup::Track => {
-                        draw_group_description(ui, theme, lang, InspectorGroup::Track, *active_tab);
+                        draw_group_description(
+                            ui,
+                            ctx.theme,
+                            ctx.lang,
+                            InspectorGroup::Track,
+                            *ctx.active_tab,
+                        );
+                        let mut on_load_vb = |opt| actions.load_voicebank = Some(opt);
+                        let mut on_add_dir = || actions.add_singers_dir = true;
+                        let mut on_reload = || actions.reload_singers = true;
+                        let mut on_gallery = || actions.open_gallery = true;
                         singer::draw(
                             ui,
-                            theme,
-                            lang,
-                            voicebank,
-                            active_native_singer,
-                            active_track_info,
-                            recent_voicebanks,
-                            singers_list,
-                            singer_search_query,
-                            singers_paths,
-                            vocal_mode_params,
-                            on_load_vb,
-                            on_add_singers_dir,
-                            on_reload_singers,
-                            on_open_gallery,
+                            ctx.theme,
+                            ctx.lang,
+                            ctx.voicebank,
+                            ctx.active_native_singer,
+                            ctx.active_track_info,
+                            ctx.recent_voicebanks,
+                            ctx.singers_list,
+                            ctx.singer_search_query,
+                            ctx.singers_paths,
+                            ctx.vocal_mode_params,
+                            &mut on_load_vb,
+                            &mut on_add_dir,
+                            &mut on_reload,
+                            &mut on_gallery,
                         );
                     }
                     InspectorGroup::Note => {
-                        draw_subtabs(ui, theme, lang, active_tab, InspectorGroup::Note);
-                        draw_group_description(ui, theme, lang, InspectorGroup::Note, *active_tab);
-                        if *active_tab == RightSidebarTab::Phonemes {
+                        draw_subtabs(
+                            ui,
+                            ctx.theme,
+                            ctx.lang,
+                            ctx.active_tab,
+                            InspectorGroup::Note,
+                        );
+                        draw_group_description(
+                            ui,
+                            ctx.theme,
+                            ctx.lang,
+                            InspectorGroup::Note,
+                            *ctx.active_tab,
+                        );
+                        let mut noop_edit_alias = || {};
+                        if *ctx.active_tab == RightSidebarTab::Phonemes {
+                            let mut on_preview =
+                                |alias: &str| actions.preview_phoneme = Some(alias.to_string());
+                            let mut on_insert =
+                                |alias: &str| actions.insert_phoneme = Some(alias.to_string());
+                            let mut noop_edit = |_: &str| {};
                             phonemes::draw(
                                 ui,
-                                theme,
-                                lang,
-                                voicebank,
-                                phoneme_state,
-                                on_preview_phoneme,
-                                on_insert_phoneme,
-                                on_edit_phoneme,
+                                ctx.theme,
+                                ctx.lang,
+                                ctx.voicebank,
+                                ctx.phoneme_state,
+                                &mut on_preview,
+                                &mut on_insert,
+                                &mut noop_edit,
                             );
                             draw_note_page(
                                 ui,
                                 note::NoteInspectorSection::Phonemes,
-                                theme,
-                                lang,
-                                voicebank,
-                                vocal_mode_params.phonemizer_mode,
-                                selected_note_idx,
-                                notes,
-                                selected_indices,
-                                selected_ruler_alias,
-                                selected_resampler,
-                                selected_wavtool,
-                                &vocal_mode_params.flags,
-                                on_edit_selected_ruler_alias,
+                                ctx.theme,
+                                ctx.lang,
+                                ctx.voicebank,
+                                ctx.vocal_mode_params.phonemizer_mode,
+                                ctx.selected_note_idx,
+                                ctx.notes,
+                                ctx.selected_indices,
+                                ctx.selected_ruler_alias,
+                                ctx.selected_resampler,
+                                ctx.selected_wavtool,
+                                &ctx.vocal_mode_params.flags,
+                                &mut noop_edit_alias,
                             );
                         } else {
                             draw_note_page(
                                 ui,
                                 note::NoteInspectorSection::Note,
-                                theme,
-                                lang,
-                                voicebank,
-                                vocal_mode_params.phonemizer_mode,
-                                selected_note_idx,
-                                notes,
-                                selected_indices,
-                                selected_ruler_alias,
-                                selected_resampler,
-                                selected_wavtool,
-                                &vocal_mode_params.flags,
-                                on_edit_selected_ruler_alias,
+                                ctx.theme,
+                                ctx.lang,
+                                ctx.voicebank,
+                                ctx.vocal_mode_params.phonemizer_mode,
+                                ctx.selected_note_idx,
+                                ctx.notes,
+                                ctx.selected_indices,
+                                ctx.selected_ruler_alias,
+                                ctx.selected_resampler,
+                                ctx.selected_wavtool,
+                                &ctx.vocal_mode_params.flags,
+                                &mut noop_edit_alias,
                             );
                         }
                     }
                     InspectorGroup::Expression => {
-                        draw_subtabs(ui, theme, lang, active_tab, InspectorGroup::Expression);
+                        draw_subtabs(
+                            ui,
+                            ctx.theme,
+                            ctx.lang,
+                            ctx.active_tab,
+                            InspectorGroup::Expression,
+                        );
                         draw_group_description(
                             ui,
-                            theme,
-                            lang,
+                            ctx.theme,
+                            ctx.lang,
                             InspectorGroup::Expression,
-                            *active_tab,
+                            *ctx.active_tab,
                         );
-                        let page = if *active_tab == RightSidebarTab::Envelope {
+                        let page = if *ctx.active_tab == RightSidebarTab::Envelope {
                             note::NoteInspectorSection::Envelope
                         } else {
                             note::NoteInspectorSection::Expressions
                         };
+                        let mut noop_edit_alias = || {};
                         draw_note_page(
                             ui,
                             page,
-                            theme,
-                            lang,
-                            voicebank,
-                            vocal_mode_params.phonemizer_mode,
-                            selected_note_idx,
-                            notes,
-                            selected_indices,
-                            selected_ruler_alias,
-                            selected_resampler,
-                            selected_wavtool,
-                            &vocal_mode_params.flags,
-                            on_edit_selected_ruler_alias,
+                            ctx.theme,
+                            ctx.lang,
+                            ctx.voicebank,
+                            ctx.vocal_mode_params.phonemizer_mode,
+                            ctx.selected_note_idx,
+                            ctx.notes,
+                            ctx.selected_indices,
+                            ctx.selected_ruler_alias,
+                            ctx.selected_resampler,
+                            ctx.selected_wavtool,
+                            &ctx.vocal_mode_params.flags,
+                            &mut noop_edit_alias,
                         );
                     }
                     InspectorGroup::Engine => {
                         draw_group_description(
                             ui,
-                            theme,
-                            lang,
+                            ctx.theme,
+                            ctx.lang,
                             InspectorGroup::Engine,
-                            *active_tab,
+                            *ctx.active_tab,
                         );
                         engine::draw(
                             ui,
-                            theme,
-                            lang,
-                            render_threads,
-                            sample_rate,
-                            selected_resampler,
-                            selected_wavtool,
-                            &mut vocal_mode_params.flags,
-                            custom_resampler_path,
-                            custom_wavtool_path,
-                            discord_rpc_enabled,
+                            ctx.theme,
+                            ctx.lang,
+                            ctx.render_threads,
+                            ctx.sample_rate,
+                            ctx.selected_resampler,
+                            ctx.selected_wavtool,
+                            &mut ctx.vocal_mode_params.flags,
+                            ctx.custom_resampler_path,
+                            ctx.custom_wavtool_path,
+                            ctx.discord_rpc_enabled,
                         );
                     }
                 }
             });
     });
+    actions
 }
 
 fn draw_context_header(

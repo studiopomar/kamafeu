@@ -62,15 +62,16 @@ fn spawn_progressive_audio_bridge(
             let mut started = false;
             let mut final_chunk_received = false;
             for mut chunk in audio_rx {
-                let _ = ui_tx.send(chunk.clone());
                 let final_chunk = chunk.is_final;
                 let chunk_failed = chunk.audio.error.is_some();
                 final_chunk_received |= final_chunk || chunk_failed;
                 if chunk_failed {
+                    let _ = ui_tx.send(chunk);
                     // The renderer will not produce later chunks. Preserve
                     // already rendered audio and let the scheduler drain it.
                     break;
                 }
+                let ui_chunk = chunk.clone();
                 let chunk_end_ms = chunk.end_ms();
                 let mut samples = std::mem::take(&mut chunk.audio.samples);
                 if metronome_enabled {
@@ -96,42 +97,42 @@ fn spawn_progressive_audio_bridge(
                         .iter()
                         .map(|(_, start_ms, end_ms, _, _, _, _)| (end_ms - start_ms).max(0.0))
                         .sum();
-                    if !progressive_startup_ready_with_target(
+                    if progressive_startup_ready_with_target(
                         buffered_ms,
                         final_chunk,
                         target_startup_buffer_ms,
                     ) {
-                        continue;
-                    }
-                    let mut queued = startup.drain(..);
-                    if let Some((index, start_ms, end_ms, first, rate, channels, is_final)) =
-                        queued.next()
-                    {
-                        if let Some(playback) = &playback {
-                            playback
-                                .start(index, start_ms, end_ms, first, rate, channels, is_final);
+                        let mut queued = startup.drain(..);
+                        if let Some((index, start_ms, end_ms, first, rate, channels, is_final)) =
+                            queued.next()
+                        {
+                            if let Some(playback) = &playback {
+                                playback.start(
+                                    index, start_ms, end_ms, first, rate, channels, is_final,
+                                );
+                            }
                         }
-                    }
-                    for (index, start_ms, end_ms, samples, rate, channels, is_final) in queued {
-                        if let Some(playback) = &playback {
-                            playback
-                                .append(index, start_ms, end_ms, samples, rate, channels, is_final);
+                        for (index, start_ms, end_ms, samples, rate, channels, is_final) in queued {
+                            if let Some(playback) = &playback {
+                                playback.append(
+                                    index, start_ms, end_ms, samples, rate, channels, is_final,
+                                );
+                            }
                         }
+                        started = true;
                     }
-                    started = true;
-                } else {
-                    if let Some(playback) = &playback {
-                        playback.append(
-                            chunk.chunk_index,
-                            chunk.chunk_start_ms,
-                            chunk_end_ms,
-                            samples,
-                            chunk.audio.sample_rate,
-                            chunk.audio.channels,
-                            final_chunk,
-                        );
-                    }
+                } else if let Some(playback) = &playback {
+                    playback.append(
+                        chunk.chunk_index,
+                        chunk.chunk_start_ms,
+                        chunk_end_ms,
+                        samples,
+                        chunk.audio.sample_rate,
+                        chunk.audio.channels,
+                        final_chunk,
+                    );
                 }
+                let _ = ui_tx.send(ui_chunk);
             }
             // If the producer failed before reaching the startup threshold,
             // play the valid audio it did produce. The last queued chunk now
@@ -244,7 +245,6 @@ impl KamafeuStudioApp {
             self.render_progress = 0.0;
             self.render_status_title = format!("Retry chunk #{chunk_index}");
             self.failed_chunk = None;
-            self.progressive_startup_audio.clear();
             self.playback_chunk_buffer.reset(start_ms);
 
             // Retry must use the same renderer -> bridge -> scheduler path as
@@ -501,7 +501,6 @@ impl KamafeuStudioApp {
         self.playback_start_instant = None;
         self.playback_duration_ms = 0.0;
         self.progressive_playback_started = false;
-        self.progressive_startup_audio.clear();
         self.playback_chunk_buffer.reset(playhead_ms);
         let log_tx = Arc::new(std::sync::Mutex::new(log_tx));
         let log_tx_cb = log_tx.clone();
@@ -628,7 +627,6 @@ impl KamafeuStudioApp {
         self.direct_playback_rx = None;
         self.direct_playback_active = false;
         self.progressive_playback_started = false;
-        self.progressive_startup_audio.clear();
         self.playback_chunk_buffer
             .reset(self.piano_roll_state.playhead_ms);
         self.transport_state.status_message = "Pausado".to_string();

@@ -7,8 +7,8 @@ fn row_at(rect: Rect, count: usize, y: f32) -> usize {
 
 pub(super) fn draw(
     ui: &mut egui::Ui,
-    notes: &mut [UNote],
-    mut timbre_curve: Option<&mut Vec<crate::project::model::UTimbrePoint>>,
+    notes: &mut crate::project::SharedVec<UNote>,
+    mut timbre_curve: Option<&mut crate::project::SharedVec<crate::project::model::UTimbrePoint>>,
     state: &mut PianoRollState,
     rect: Rect,
     response: &egui::Response,
@@ -374,10 +374,10 @@ mod tests {
         bank.prefix_map = crate::oto::PrefixMap::parse_yaml_str(
             "subbanks:\n  - color: ''\n    suffix: ''\n  - color: Soft\n    suffix: _soft\n",
         );
-        let mut notes = vec![
+        let mut notes = crate::project::SharedVec::from(vec![
             UNote::new("a", "C4", 100.0, 100.0),
             UNote::new("a", "C4", 300.0, 100.0),
-        ];
+        ]);
         let mut state = PianoRollState::default();
         state.px_per_ms = 1.0;
         state.selected_note_indices.insert(0);

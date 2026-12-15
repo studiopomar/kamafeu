@@ -60,19 +60,31 @@ if current_engine_revision != ENGINE_REVISION:
         f"lessampler-ng revision mismatch: {current_engine_revision}; expected {ENGINE_REVISION}"
     )
 run(["git", "submodule", "update", "--init", "--recursive"], cwd=engine)
-shutil.copy2(ROOT / "native" / "tainah" / "patches" / "LOG.h", engine / "src" / "Utils" / "LOG.h")
+shutil.copy(ROOT / "native" / "tainah" / "patches" / "LOG.h", engine / "src" / "Utils" / "LOG.h")
+shutil.copy(
+    ROOT / "native" / "tainah" / "patches" / "lessConfigure.h",
+    engine / "src" / "ConfigUnit" / "lessConfigure.h",
+)
+shutil.copy(
+    ROOT / "native" / "tainah" / "patches" / "WorldModule.cpp",
+    engine / "src" / "AudioModel" / "WorldModule" / "WorldModule.cpp",
+)
 
-# Make WORLD's randn() state thread-local so concurrent multi-core renders
-# execute in parallel without global mutex contention while remaining deterministic.
-matlab_fn = engine / "lib" / "World" / "src" / "matlabfunctions.cpp"
-if matlab_fn.exists():
+# Make WORLD's randn() state thread-local via the versioned patch so concurrent
+# multi-core renders execute in parallel without global mutex contention while
+# remaining bit-identical and deterministic.
+world_dir = engine / "lib" / "World"
+world_patch = ROOT / "native" / "tainah" / "patches" / "world-thread-local-randn.patch"
+matlab_fn = world_dir / "src" / "matlabfunctions.cpp"
+if not matlab_fn.exists():
+    raise SystemExit(f"WORLD source file missing: {matlab_fn}")
+matlab_text = matlab_fn.read_text(encoding="utf-8")
+if "static thread_local uint32_t g_randn_" not in matlab_text:
+    run(["git", "apply", "--check", str(world_patch)], cwd=world_dir)
+    run(["git", "apply", str(world_patch)], cwd=world_dir)
     matlab_text = matlab_fn.read_text(encoding="utf-8")
-    if "static thread_local uint32_t g_randn_" not in matlab_text:
-        matlab_text = matlab_text.replace(
-            "static uint32_t g_randn_",
-            "static thread_local uint32_t g_randn_",
-        )
-        matlab_fn.write_text(matlab_text, encoding="utf-8")
+if "static thread_local uint32_t g_randn_" not in matlab_text:
+    raise SystemExit("failed to apply world-thread-local-randn.patch to WORLD")
 
 # The upstream checkout is pinned independently from this application. Keep
 # the shipped ABI adapter in sync with the source maintained in this repo.

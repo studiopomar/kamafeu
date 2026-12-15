@@ -246,7 +246,7 @@ pub fn restore_markers_and_sections(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::model::{UNote, UPhonemeOverride, UProject};
+    use crate::model::{UNote, UPhonemeOverride, UProject};
 
     #[test]
     fn semantic_diff_reports_note_and_phoneme_changes_without_json_order() {
@@ -298,11 +298,7 @@ mod tests {
         let mut current = UProject::default();
         current
             .wave_parts
-            .push(crate::project::model::UWavePart::new(
-                "current",
-                "current.wav",
-                0,
-            ));
+            .push(crate::model::UWavePart::new("current", "current.wav", 0));
         let mut source = current.clone();
         source.wave_parts[0].name = "snapshot".into();
 
@@ -317,12 +313,10 @@ mod tests {
         let mut current = UProject::default();
         current
             .markers
-            .push(crate::project::model::UProjectMarker::new("current", 10.0));
+            .push(crate::model::UProjectMarker::new("current", 10.0));
         current
             .sections
-            .push(crate::project::model::UProjectSection::new(
-                "current", 0.0, 100.0,
-            ));
+            .push(crate::model::UProjectSection::new("current", 0.0, 100.0));
         let mut source = current.clone();
         source.markers[0].name = "snapshot".into();
         source.sections[0].name = "snapshot".into();
@@ -336,7 +330,7 @@ mod tests {
 
         source
             .markers
-            .push(crate::project::model::UProjectMarker::new("extra", 200.0));
+            .push(crate::model::UProjectMarker::new("extra", 200.0));
         let both = restore_markers_and_sections(&current, &source).expect("both restore");
         assert_eq!(both.markers.len(), 2);
         assert_eq!(both.markers[1].name, "extra");

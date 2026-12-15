@@ -197,6 +197,33 @@ pub(crate) enum AutomationRequest {
         #[serde(default)]
         invoke_parameters: serde_json::Map<String, Value>,
     },
+    ExtensionsList {
+        #[serde(default)]
+        path: Option<PathBuf>,
+        #[serde(default)]
+        verify_wasm: bool,
+        #[serde(default)]
+        grant_permissions: Vec<String>,
+        #[serde(default)]
+        format_filter: Option<String>,
+        #[serde(default)]
+        phonemizer_filter: Option<String>,
+    },
+    ExtensionsInvoke {
+        #[serde(default)]
+        path: Option<PathBuf>,
+        invoke_id: String,
+        #[serde(default)]
+        invoke_export: Option<String>,
+        #[serde(default)]
+        invoke_argument: Option<i32>,
+        #[serde(default)]
+        invoke_bytes: bool,
+        #[serde(default)]
+        grant_permissions: Vec<String>,
+        #[serde(default)]
+        invoke_parameters: serde_json::Map<String, Value>,
+    },
     CacheInfo,
     CachePrune {
         days: Option<u32>,
@@ -269,14 +296,49 @@ pub(crate) fn run_automation() -> Result<(), Box<dyn std::error::Error>> {
 /// diagnostics from the application continue to use stderr.
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[tokio::main]
-pub(crate) async fn run_mcp() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) async fn run_mcp(
+    workspace_root: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use rmcp::ServiceExt;
 
-    let service = KamafeuMcpServer::new()
+    let workspace_root = match workspace_root {
+        Some(root) => {
+            if !root.is_dir() {
+                return Err(Error::new(
+                    ErrorKind::NotFound,
+                    format!(
+                        "--workspace-root não existe ou não é um diretório: {}",
+                        root.display()
+                    ),
+                )
+                .into());
+            }
+            Some(root.canonicalize()?)
+        }
+        None => None,
+    };
+
+    let service = KamafeuMcpServer::with_workspace_root(workspace_root)
         .serve(rmcp::transport::stdio())
         .await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn mcp_tool_annotations(command: &str) -> (bool, bool) {
+    let read_only = matches!(
+        command,
+        "project_info"
+            | "diff"
+            | "list_voicebanks"
+            | "validate_project"
+            | "validate_voicebank"
+            | "extensions_list"
+            | "cache_info"
+    );
+    let destructive = !read_only && command != "extensions_invoke";
+    (read_only, destructive)
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -287,12 +349,18 @@ pub(crate) struct KamafeuMcpServer {
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 impl KamafeuMcpServer {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_workspace_root(None)
+    }
+
+    pub(crate) fn with_workspace_root(workspace_root: Option<PathBuf>) -> Self {
         use rmcp::{
             handler::server::{router::tool::ToolRoute, wrapper::Parameters},
-            model::{CallToolResult, JsonObject, Tool, ToolAnnotations},
+            model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations},
         };
 
+        let workspace_root = workspace_root.map(|root| root.canonicalize().unwrap_or(root));
         let mut tool_router = rmcp::handler::server::tool::ToolRouter::new();
         for definition in mcp_tools() {
             let name = definition["name"].as_str().unwrap_or_default().to_string();
@@ -307,25 +375,32 @@ impl KamafeuMcpServer {
             let schema = serde_json::from_value::<JsonObject>(definition["inputSchema"].clone())
                 .expect("MCP tool schemas are valid JSON objects");
             let mut tool = Tool::new(name, description, schema);
-            let read_only = matches!(
-                command.as_str(),
-                "project_info"
-                    | "diff"
-                    | "list_voicebanks"
-                    | "validate_project"
-                    | "validate_voicebank"
-                    | "extensions"
-                    | "cache_info"
-            );
+            let (read_only, destructive) = mcp_tool_annotations(&command);
             tool.annotations = Some(
                 ToolAnnotations::new()
                     .read_only(read_only)
-                    .destructive(command == "cache_prune"),
+                    .destructive(destructive),
             );
+            let route_root = workspace_root.clone();
             let route = ToolRoute::new(
                 tool,
-                move |Parameters(mut arguments): Parameters<JsonObject>| -> CallToolResult {
-                    execute_mcp_tool(&command, std::mem::take(&mut arguments))
+                move |Parameters(mut arguments): Parameters<JsonObject>| {
+                    let command = command.clone();
+                    let route_root = route_root.clone();
+                    let args = std::mem::take(&mut arguments);
+                    async move {
+                        let cmd_for_err = command.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            execute_mcp_tool_with_root(&command, args, route_root.as_deref())
+                        })
+                        .await
+                        {
+                            Ok(result) => result,
+                            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
+                                "internal error executing kamafeu_{cmd_for_err}: {error}"
+                            ))]),
+                        }
+                    }
                 },
             );
             tool_router.add_route(route);
@@ -376,7 +451,7 @@ fn mcp_field_schema(kind: &str) -> Value {
 }
 
 pub(crate) fn mcp_tools() -> Vec<Value> {
-    let definitions: [(&str, &str, &[(&str, &str)], &[&str]); 21] = [
+    let definitions: [(&str, &str, &[(&str, &str)], &[&str]); 22] = [
         (
             "project_info",
             "Read project metadata, tracks, notes and duration.",
@@ -578,7 +653,7 @@ pub(crate) fn mcp_tools() -> Vec<Value> {
             &["path"],
         ),
         (
-            "extensions",
+            "extensions_list",
             "List extensions and optionally verify their WASM modules.",
             &[
                 ("path", "string"),
@@ -586,13 +661,22 @@ pub(crate) fn mcp_tools() -> Vec<Value> {
                 ("grant_permissions", "string_array"),
                 ("format_filter", "string"),
                 ("phonemizer_filter", "string"),
+            ],
+            &[],
+        ),
+        (
+            "extensions_invoke",
+            "Invoke an exported function on a discovered WASM extension.",
+            &[
+                ("path", "string"),
                 ("invoke_id", "string"),
                 ("invoke_export", "string"),
                 ("invoke_argument", "signed_integer"),
                 ("invoke_bytes", "boolean"),
+                ("grant_permissions", "string_array"),
                 ("invoke_parameters", "object_map"),
             ],
-            &[],
+            &["invoke_id"],
         ),
         (
             "cache_info",
@@ -629,10 +713,19 @@ pub(crate) fn mcp_tools() -> Vec<Value> {
         .collect()
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
 pub(crate) fn execute_mcp_tool(
     command: &str,
+    arguments: serde_json::Map<String, Value>,
+) -> rmcp::model::CallToolResult {
+    execute_mcp_tool_with_root(command, arguments, None)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn execute_mcp_tool_with_root(
+    command: &str,
     mut arguments: serde_json::Map<String, Value>,
+    workspace_root: Option<&std::path::Path>,
 ) -> rmcp::model::CallToolResult {
     use rmcp::model::{CallToolResult, ContentBlock};
 
@@ -658,17 +751,227 @@ pub(crate) fn execute_mcp_tool(
     arguments.insert("command".to_string(), Value::String(command.to_string()));
     let request = serde_json::from_value::<AutomationRequest>(Value::Object(arguments));
     match request {
-        Ok(request) => match handle_automation_request(request) {
-            Ok(result) if result.is_object() => CallToolResult::structured(result),
-            Ok(result) => CallToolResult::success(vec![ContentBlock::text(
-                serde_json::to_string_pretty(&result).unwrap_or_default(),
-            )]),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
-        },
+        Ok(mut request) => {
+            if let Some(root) = workspace_root {
+                if let Err(error) = confine_request_to_workspace(&mut request, root) {
+                    return CallToolResult::error(vec![ContentBlock::text(error.to_string())]);
+                }
+            }
+            match handle_automation_request(request) {
+                Ok(result) if result.is_object() => CallToolResult::structured(result),
+                Ok(result) => CallToolResult::success(vec![ContentBlock::text(
+                    serde_json::to_string_pretty(&result).unwrap_or_default(),
+                )]),
+                Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+            }
+        }
         Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
             "invalid arguments for kamafeu_{command}: {error}"
         ))]),
     }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn confine_path_to_workspace(
+    path: &std::path::Path,
+    canonical_root: &std::path::Path,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    use std::path::Component;
+
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        canonical_root.join(path)
+    };
+
+    if candidate.exists() {
+        let canonical = candidate.canonicalize()?;
+        if !canonical.starts_with(canonical_root) {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                format!(
+                    "caminho '{}' está fora de --workspace-root '{}'",
+                    path.display(),
+                    canonical_root.display()
+                ),
+            )
+            .into());
+        }
+        return Ok(canonical);
+    }
+
+    // Reject broken symlinks outright rather than letting a write follow them outside root.
+    if candidate.symlink_metadata().is_ok() {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "symlink inválido ou quebrado fora de --workspace-root: '{}'",
+                path.display()
+            ),
+        )
+        .into());
+    }
+
+    let mut existing_ancestor = None;
+    for ancestor in candidate.ancestors().skip(1) {
+        if ancestor.exists() {
+            existing_ancestor = Some(ancestor);
+            break;
+        }
+        if ancestor.symlink_metadata().is_ok() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                format!(
+                    "symlink inválido ou quebrado fora de --workspace-root: '{}'",
+                    path.display()
+                ),
+            )
+            .into());
+        }
+    }
+    let ancestor = existing_ancestor.ok_or_else(|| {
+        Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "caminho '{}' está fora de --workspace-root '{}'",
+                path.display(),
+                canonical_root.display()
+            ),
+        )
+    })?;
+    let canonical_ancestor = ancestor.canonicalize()?;
+    if !canonical_ancestor.starts_with(canonical_root) {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "caminho '{}' está fora de --workspace-root '{}'",
+                path.display(),
+                canonical_root.display()
+            ),
+        )
+        .into());
+    }
+    let tail = candidate.strip_prefix(ancestor).map_err(|_| {
+        Error::new(
+            ErrorKind::PermissionDenied,
+            format!("caminho inválido: '{}'", path.display()),
+        )
+    })?;
+    if tail.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "caminho '{}' contém traversal fora de --workspace-root '{}'",
+                path.display(),
+                canonical_root.display()
+            ),
+        )
+        .into());
+    }
+    Ok(canonical_ancestor.join(tail))
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn confine_request_to_workspace(
+    request: &mut AutomationRequest,
+    workspace_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let canonical_root = workspace_root.canonicalize()?;
+    let confine = |path: &mut PathBuf| -> Result<(), Box<dyn std::error::Error>> {
+        *path = confine_path_to_workspace(path, &canonical_root)?;
+        Ok(())
+    };
+    let confine_opt = |path: &mut Option<PathBuf>| -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(inner) = path.as_mut() {
+            confine(inner)?;
+        }
+        Ok(())
+    };
+
+    match request {
+        AutomationRequest::CreateProject { output, .. } => confine(output)?,
+        AutomationRequest::ProjectInfo { path } => confine(path)?,
+        AutomationRequest::Diff { before, after } => {
+            confine(before)?;
+            confine(after)?;
+        }
+        AutomationRequest::ListVoicebanks {
+            paths,
+            include_default,
+        } => {
+            if *include_default {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "include_default não é permitido quando --workspace-root está ativo",
+                )
+                .into());
+            }
+            if let Some(paths) = paths.as_mut() {
+                for path in paths.iter_mut() {
+                    confine(path)?;
+                }
+            }
+        }
+        AutomationRequest::ValidateProject {
+            path,
+            extensions_path,
+        } => {
+            confine(path)?;
+            confine_opt(extensions_path)?;
+        }
+        AutomationRequest::Convert { input, output }
+        | AutomationRequest::AddNote { input, output, .. }
+        | AutomationRequest::SetTempo { input, output, .. }
+        | AutomationRequest::SetNote { input, output, .. }
+        | AutomationRequest::RemoveNote { input, output, .. }
+        | AutomationRequest::ApplyLyrics { input, output, .. }
+        | AutomationRequest::AddMarker { input, output, .. }
+        | AutomationRequest::RemoveMarker { input, output, .. }
+        | AutomationRequest::AddSection { input, output, .. }
+        | AutomationRequest::RemoveSection { input, output, .. }
+        | AutomationRequest::SetPitchBend { input, output, .. }
+        | AutomationRequest::SetExpression { input, output, .. } => {
+            confine(input)?;
+            confine(output)?;
+        }
+        AutomationRequest::AddAudioPart {
+            input,
+            output,
+            file_path,
+            ..
+        } => {
+            confine(input)?;
+            confine(output)?;
+            confine(file_path)?;
+        }
+        AutomationRequest::Render {
+            voicebank,
+            input,
+            output,
+            ..
+        } => {
+            confine(voicebank)?;
+            confine(input)?;
+            confine(output)?;
+            let sidecar =
+                kamafeu::renderer::AudioExporter::provenance_sidecar_path(output.as_path());
+            confine_path_to_workspace(&sidecar, &canonical_root)?;
+        }
+        AutomationRequest::ValidateVoicebank { path } => confine(path)?,
+        AutomationRequest::Extensions { path, .. }
+        | AutomationRequest::ExtensionsList { path, .. }
+        | AutomationRequest::ExtensionsInvoke { path, .. } => {
+            let target = path.get_or_insert_with(|| canonical_root.join("extensions"));
+            confine(target)?;
+        }
+        AutomationRequest::CacheInfo | AutomationRequest::CachePrune { .. } => {}
+    }
+    Ok(())
 }
 
 pub(crate) fn handle_automation_request(
@@ -816,11 +1119,16 @@ pub(crate) fn handle_automation_request(
                 .and_then(|value| value.to_str())
                 .unwrap_or("Audio")
                 .to_string();
-            let mut wave = kamafeu::project::UWavePart::new(
+            let file_path_str = file_path.to_string_lossy().to_string();
+            let probed_duration = kamafeu::audio::probe_audio_file(&file_path_str)
+                .map(|info| info.duration_ms)
+                .unwrap_or(0.0);
+            let mut wave = kamafeu::project::UWavePart::with_duration(
                 name.filter(|name| !name.trim().is_empty())
                     .unwrap_or(default_name),
-                file_path.to_string_lossy(),
+                file_path_str,
                 track_index,
+                probed_duration,
             );
             wave.position_ms = position_ms;
             if let Some(volume_db) = volume_db {
@@ -1306,6 +1614,42 @@ pub(crate) fn handle_automation_request(
                     phonemizer_filter.as_deref(),
                 ))
             }
+        }
+        AutomationRequest::ExtensionsList {
+            path,
+            verify_wasm,
+            grant_permissions,
+            format_filter,
+            phonemizer_filter,
+        } => {
+            let path = path.unwrap_or_else(|| PathBuf::from("extensions"));
+            Ok(extension_catalog_json(
+                &path,
+                verify_wasm,
+                &grant_permissions,
+                format_filter.as_deref(),
+                phonemizer_filter.as_deref(),
+            ))
+        }
+        AutomationRequest::ExtensionsInvoke {
+            path,
+            invoke_id,
+            invoke_export,
+            invoke_argument,
+            invoke_bytes,
+            grant_permissions,
+            invoke_parameters,
+        } => {
+            let path = path.unwrap_or_else(|| PathBuf::from("extensions"));
+            invoke_extension_json(
+                &path,
+                &invoke_id,
+                invoke_export.as_deref().unwrap_or("analyze"),
+                invoke_argument.unwrap_or(0),
+                invoke_bytes,
+                &grant_permissions,
+                &invoke_parameters,
+            )
         }
         AutomationRequest::CacheInfo => Ok(cache_info_json()),
         AutomationRequest::CachePrune { days } => {

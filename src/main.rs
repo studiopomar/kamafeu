@@ -31,7 +31,6 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         None | Some(Commands::Gui) => {
             let _terminal_dashboard = kamafeu::terminal_log::start_tui();
             kamafeu::terminal_log::banner(kamafeu::APP_VERSION, kamafeu::APP_CODENAME);
-            kamafeu::drivers::process::prewarm_wine_in_background();
             let icon_data = kamafeu::gui::window_icon::load_window_icon().ok();
             let mut viewport = eframe::egui::ViewportBuilder::default()
                 .with_title(format!(

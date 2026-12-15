@@ -202,7 +202,11 @@ pub(crate) enum Commands {
 
     /// Run a local Model Context Protocol server on standard input/output
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    Mcp,
+    Mcp {
+        /// Optional workspace root directory confining all MCP file reads and writes
+        #[arg(long)]
+        workspace_root: Option<PathBuf>,
+    },
 
     /// Generate a test UTAU voicebank with sample WAVs and oto.ini for quick testing
     GenSample {
@@ -1038,7 +1042,7 @@ pub(crate) fn execute_command(
         Commands::Automation => run_automation()?,
 
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-        Commands::Mcp => run_mcp()?,
+        Commands::Mcp { workspace_root } => run_mcp(workspace_root)?,
 
         Commands::GenSample { path } => {
             kamafeu::terminal_log::out_header("Sample voicebank", path.display());
@@ -1169,8 +1173,8 @@ pub(crate) fn save_project(
 mod tests {
     use super::*;
     use automation::{
-        execute_mcp_tool, handle_automation_request, mcp_tools, AutomationPitchPoint,
-        AutomationRequest, KamafeuMcpServer,
+        execute_mcp_tool, execute_mcp_tool_with_root, handle_automation_request,
+        mcp_tool_annotations, mcp_tools, AutomationPitchPoint, AutomationRequest, KamafeuMcpServer,
     };
     use kamafeu::extensions::{ExtensionKind, ExtensionManifest, EXTENSION_API_VERSION};
     use kamafeu::project::model::UNote;
@@ -1228,7 +1232,7 @@ mod tests {
 
         let mut parameters = serde_json::Map::new();
         parameters.insert("mix".to_string(), json!(0.5));
-        let result = invoke_extension_json(
+        let param_error = invoke_extension_json(
             directory.path(),
             "org.kamafeu.automation-test",
             "analyze",
@@ -1236,6 +1240,20 @@ mod tests {
             true,
             &[],
             &parameters,
+        )
+        .expect_err("non-empty WASM parameters must be rejected instead of silently dropped");
+        assert!(param_error
+            .to_string()
+            .contains("não suporta passagem de parâmetros"));
+
+        let result = invoke_extension_json(
+            directory.path(),
+            "org.kamafeu.automation-test",
+            "analyze",
+            0,
+            true,
+            &[],
+            &serde_json::Map::new(),
         )
         .expect("automation invocation");
         assert_eq!(result["bytes_length"], json!(5));
@@ -1866,7 +1884,17 @@ mod tests {
     #[test]
     fn mcp_exposes_and_executes_kamafeu_tools() {
         let tools = mcp_tools();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
+        assert!(tools
+            .iter()
+            .any(|tool| tool["name"] == "kamafeu_extensions_list"));
+        assert!(tools
+            .iter()
+            .any(|tool| tool["name"] == "kamafeu_extensions_invoke"));
+        assert!(!tools
+            .iter()
+            .any(|tool| tool["name"] == "kamafeu_extensions"));
+
         let render = tools
             .iter()
             .find(|tool| tool["name"] == "kamafeu_render")
@@ -1879,6 +1907,14 @@ mod tests {
         let result = execute_mcp_tool("cache_info", Default::default());
         assert_eq!(result.is_error, Some(false));
         assert!(result.structured_content.unwrap()["directory"].is_string());
+
+        assert_eq!(mcp_tool_annotations("extensions_list"), (true, false));
+        assert_eq!(mcp_tool_annotations("extensions_invoke"), (false, false));
+        assert_eq!(mcp_tool_annotations("create_project"), (false, true));
+        assert_eq!(mcp_tool_annotations("render"), (false, true));
+        assert_eq!(mcp_tool_annotations("add_note"), (false, true));
+        assert_eq!(mcp_tool_annotations("cache_prune"), (false, true));
+        assert_eq!(mcp_tool_annotations("project_info"), (true, false));
     }
 
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -1899,7 +1935,7 @@ mod tests {
         let client = ().serve(client_transport).await.expect("initialize MCP client");
 
         let tools = client.list_all_tools().await.expect("list MCP tools");
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         let render = tools
             .iter()
             .find(|tool| tool.name == "kamafeu_render")
@@ -1907,6 +1943,43 @@ mod tests {
         assert_eq!(
             render.input_schema["required"],
             json!(["voicebank", "input", "output"])
+        );
+        assert_eq!(
+            render
+                .annotations
+                .as_ref()
+                .and_then(|ann| ann.read_only_hint),
+            Some(false)
+        );
+        assert_eq!(
+            render
+                .annotations
+                .as_ref()
+                .and_then(|ann| ann.destructive_hint),
+            Some(true)
+        );
+
+        let ext_list = tools
+            .iter()
+            .find(|tool| tool.name == "kamafeu_extensions_list")
+            .expect("extensions_list tool is advertised");
+        assert_eq!(
+            ext_list
+                .annotations
+                .as_ref()
+                .and_then(|ann| ann.read_only_hint),
+            Some(true)
+        );
+        let ext_invoke = tools
+            .iter()
+            .find(|tool| tool.name == "kamafeu_extensions_invoke")
+            .expect("extensions_invoke tool is advertised");
+        assert_eq!(
+            ext_invoke
+                .annotations
+                .as_ref()
+                .and_then(|ann| ann.read_only_hint),
+            Some(false)
         );
 
         let directory = tempfile::tempdir().expect("MCP test directory");
@@ -1927,6 +2000,137 @@ mod tests {
             .expect("create APS project through MCP");
         assert_eq!(result.is_error, Some(false));
         assert!(output.exists());
+
+        client.cancel().await.expect("close MCP client");
+        server_task.await.expect("MCP server task");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[tokio::test]
+    async fn mcp_workspace_root_confines_reads_and_writes() {
+        use rmcp::{model::CallToolRequestParams, ServiceExt};
+
+        let outer = tempfile::tempdir().expect("outer directory");
+        let workspace = outer.path().join("workspace");
+        fs::create_dir_all(&workspace).expect("workspace directory");
+        let outside_file = outer.path().join("outside.aps");
+
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let server_workspace = workspace.clone();
+        let server_task = tokio::spawn(async move {
+            KamafeuMcpServer::with_workspace_root(Some(server_workspace))
+                .serve(server_transport)
+                .await
+                .expect("start confined MCP server")
+                .waiting()
+                .await
+                .expect("wait for MCP shutdown");
+        });
+        let client = ().serve(client_transport).await.expect("initialize MCP client");
+
+        // Relative path inside workspace succeeds.
+        let ok_args = json!({
+            "output": "inside.aps",
+            "name": "Confined"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let ok_res = client
+            .call_tool(CallToolRequestParams::new("kamafeu_create_project").with_arguments(ok_args))
+            .await
+            .expect("create inside workspace");
+        assert_eq!(ok_res.is_error, Some(false));
+        assert!(workspace.join("inside.aps").exists());
+
+        // Absolute path outside workspace is rejected.
+        let escape_abs_args = json!({
+            "output": outside_file
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let escape_abs_res = client
+            .call_tool(
+                CallToolRequestParams::new("kamafeu_create_project")
+                    .with_arguments(escape_abs_args),
+            )
+            .await
+            .expect("MCP call completes with error result");
+        assert_eq!(escape_abs_res.is_error, Some(true));
+        assert!(!outside_file.exists());
+
+        // Parent traversal outside workspace is rejected.
+        let escape_rel_args = json!({
+            "output": "../escaped.aps"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let escape_rel_res =
+            execute_mcp_tool_with_root("create_project", escape_rel_args, Some(&workspace));
+        assert_eq!(escape_rel_res.is_error, Some(true));
+        assert!(!outer.path().join("escaped.aps").exists());
+
+        // include_default on list_voicebanks is rejected when workspace root is active.
+        let default_vb_args = json!({
+            "include_default": true
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let default_vb_res =
+            execute_mcp_tool_with_root("list_voicebanks", default_vb_args, Some(&workspace));
+        assert_eq!(default_vb_res.is_error, Some(true));
+
+        #[cfg(unix)]
+        {
+            let link_dir = workspace.join("escape_link");
+            std::os::unix::fs::symlink(outer.path(), &link_dir).expect("symlink");
+            let symlink_args = json!({
+                "output": link_dir.join("via-symlink.aps")
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let symlink_res =
+                execute_mcp_tool_with_root("create_project", symlink_args, Some(&workspace));
+            assert_eq!(symlink_res.is_error, Some(true));
+            assert!(!outer.path().join("via-symlink.aps").exists());
+
+            // Broken symlink as intermediate ancestor must be rejected.
+            let broken_dir_link = workspace.join("broken_escape");
+            std::os::unix::fs::symlink(outer.path().join("does-not-exist"), &broken_dir_link)
+                .expect("broken symlink");
+            let broken_ancestor_args = json!({
+                "output": "broken_escape/nested/via-broken.aps"
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let broken_ancestor_res = execute_mcp_tool_with_root(
+                "create_project",
+                broken_ancestor_args,
+                Some(&workspace),
+            );
+            assert_eq!(broken_ancestor_res.is_error, Some(true));
+
+            // Render provenance sidecar symlink pointing outside workspace must be rejected.
+            let outside_sidecar = outer.path().join("pwned.json");
+            let sidecar_link = workspace.join("out.wav.kamafeu.json");
+            std::os::unix::fs::symlink(&outside_sidecar, &sidecar_link).expect("sidecar symlink");
+            let render_args = json!({
+                "voicebank": "vb",
+                "input": "inside.aps",
+                "output": "out.wav"
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let render_res = execute_mcp_tool_with_root("render", render_args, Some(&workspace));
+            assert_eq!(render_res.is_error, Some(true));
+            assert!(!outside_sidecar.exists());
+        }
 
         client.cancel().await.expect("close MCP client");
         server_task.await.expect("MCP server task");

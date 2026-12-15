@@ -711,7 +711,8 @@ fn phrase_pitch_adds_vibrato_on_top_of_the_manual_pitchbend() {
             pitch_offset_cents: 50.0,
             shape: "l".to_string(),
         },
-    ];
+    ]
+    .into();
     note.vibrato.length_pct = 50.0;
     note.vibrato.depth_cents = 20.0;
     note.vibrato.period_ms = 100.0;

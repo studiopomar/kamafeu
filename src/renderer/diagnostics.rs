@@ -113,9 +113,10 @@ pub fn window_rms(samples: &[f32], window_samples: usize, from_end: bool) -> f32
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 fn sum_squares(samples: &[f32]) -> f64 {
-    if samples.iter().all(|sample| sample.is_finite()) && std::is_x86_feature_detected!("sse2") {
+    if std::is_x86_feature_detected!("sse2") {
         // SAFETY: SSE2 is checked immediately above and the slice is valid
-        // for unaligned loads. The scalar tail handles the remainder.
+        // for unaligned loads. Non-finite lanes are masked to 0.0 in a single
+        // pass, and the scalar tail handles the remainder.
         return unsafe { sum_squares_sse2(samples) };
     }
 
@@ -127,19 +128,27 @@ fn sum_squares(samples: &[f32]) -> f64 {
 unsafe fn sum_squares_sse2(samples: &[f32]) -> f64 {
     #[cfg(target_arch = "x86")]
     use std::arch::x86::{
-        _mm_add_pd, _mm_cvtps_pd, _mm_loadu_ps, _mm_movehl_ps, _mm_mul_pd, _mm_setzero_pd,
+        _mm_add_pd, _mm_and_si128, _mm_andnot_ps, _mm_castps_si128, _mm_castsi128_ps,
+        _mm_cmpeq_epi32, _mm_cvtps_pd, _mm_loadu_ps, _mm_movehl_ps, _mm_mul_pd, _mm_set1_epi32,
+        _mm_setzero_pd,
     };
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::{
-        _mm_add_pd, _mm_cvtps_pd, _mm_loadu_ps, _mm_movehl_ps, _mm_mul_pd, _mm_setzero_pd,
+        _mm_add_pd, _mm_and_si128, _mm_andnot_ps, _mm_castps_si128, _mm_castsi128_ps,
+        _mm_cmpeq_epi32, _mm_cvtps_pd, _mm_loadu_ps, _mm_movehl_ps, _mm_mul_pd, _mm_set1_epi32,
+        _mm_setzero_pd,
     };
 
+    let exp_mask = _mm_set1_epi32(0x7F80_0000_u32 as i32);
     let mut sum = _mm_setzero_pd();
     let vector_len = samples.len() / 4 * 4;
     for index in (0..vector_len).step_by(4) {
         let values = _mm_loadu_ps(samples.as_ptr().add(index));
-        let low = _mm_cvtps_pd(values);
-        let high = _mm_cvtps_pd(_mm_movehl_ps(values, values));
+        let bits = _mm_castps_si128(values);
+        let is_non_finite = _mm_cmpeq_epi32(_mm_and_si128(bits, exp_mask), exp_mask);
+        let clean = _mm_andnot_ps(_mm_castsi128_ps(is_non_finite), values);
+        let low = _mm_cvtps_pd(clean);
+        let high = _mm_cvtps_pd(_mm_movehl_ps(clean, clean));
         sum = _mm_add_pd(sum, _mm_mul_pd(low, low));
         sum = _mm_add_pd(sum, _mm_mul_pd(high, high));
     }
@@ -154,7 +163,40 @@ unsafe fn sum_squares_sse2(samples: &[f32]) -> f64 {
     lanes[0] + lanes[1] + sum_squares_scalar(&samples[vector_len..])
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn sum_squares(samples: &[f32]) -> f64 {
+    // SAFETY: NEON is mandatory on AArch64 and the slice is valid for unaligned
+    // four-float loads. Non-finite lanes are masked to 0.0 in a single pass.
+    unsafe { sum_squares_neon(samples) }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn sum_squares_neon(samples: &[f32]) -> f64 {
+    use std::arch::aarch64::{
+        vandq_u32, vbslq_f32, vceqq_u32, vcvt_f64_f32, vcvt_high_f64_f32, vdupq_n_f32, vdupq_n_f64,
+        vdupq_n_u32, vfmaq_f64, vget_low_f32, vgetq_lane_f64, vld1q_f32, vreinterpretq_u32_f32,
+    };
+
+    let exp_mask = vdupq_n_u32(0x7F80_0000);
+    let zero_f32 = vdupq_n_f32(0.0);
+    let mut sum = vdupq_n_f64(0.0);
+    let vector_len = samples.len() / 4 * 4;
+    for index in (0..vector_len).step_by(4) {
+        let values = vld1q_f32(samples.as_ptr().add(index));
+        let is_non_finite = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(values), exp_mask), exp_mask);
+        let clean = vbslq_f32(is_non_finite, zero_f32, values);
+        let low = vcvt_f64_f32(vget_low_f32(clean));
+        let high = vcvt_high_f64_f32(clean);
+        sum = vfmaq_f64(sum, low, low);
+        sum = vfmaq_f64(sum, high, high);
+    }
+
+    vgetq_lane_f64(sum, 0) + vgetq_lane_f64(sum, 1) + sum_squares_scalar(&samples[vector_len..])
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline]
 fn sum_squares(samples: &[f32]) -> f64 {
     sum_squares_scalar(samples)
@@ -208,5 +250,30 @@ mod tests {
         let samples = [1.0, -1.0, 0.5, -0.5, 0.25];
         let expected = (2.5625_f64 / 5.0).sqrt() as f32;
         assert!((window_rms(&samples, samples.len(), false) - expected).abs() < 1e-7);
+    }
+
+    #[test]
+    fn sum_squares_simd_ignores_non_finite_samples_in_single_pass() {
+        let samples = [
+            0.5_f32,
+            f32::NAN,
+            -0.25,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.75,
+            -0.0,
+            1e-40, // subnormal finite value
+            f32::NAN,
+            0.5,
+        ];
+        let simd = super::sum_squares(&samples);
+        let scalar = super::sum_squares_scalar(&samples);
+        assert!(simd.is_finite());
+        assert!((simd - scalar).abs() < 1e-12, "simd={simd} scalar={scalar}");
+        assert_eq!(super::sum_squares(&[]), 0.0);
+        assert_eq!(
+            super::sum_squares(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN]),
+            0.0
+        );
     }
 }

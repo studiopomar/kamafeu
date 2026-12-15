@@ -23,9 +23,9 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        draw(
+                        draw_vibrato(
                             ui,
-                            note,
+                            &mut note.vibrato,
                             0,
                             icon,
                             &ThemeConfig::default(),
@@ -86,9 +86,9 @@ pub(super) fn rect(note: &UNote, state: &PianoRollState, origin: Pos2) -> Rect {
     Rect::from_min_size(Pos2::new(x - 18.0, y - 15.0), Vec2::new(18.0, 14.0))
 }
 
-pub(super) fn draw(
+pub(super) fn draw_vibrato(
     ui: &mut egui::Ui,
-    note: &mut UNote,
+    vibrato_param: &mut crate::dsp::pitch::VibratoParam,
     index: usize,
     rect: Rect,
     theme: &ThemeConfig,
@@ -101,7 +101,7 @@ pub(super) fn draw(
         .interact(rect, id, Sense::click())
         .on_hover_text(lang.tr("Presets de vibrato", "Vibrato presets"));
     let popup_id = id.with("presets");
-    let active = note.vibrato.length_pct > 0.0 && note.vibrato.depth_cents > 0.0;
+    let active = vibrato_param.length_pct > 0.0 && vibrato_param.depth_cents > 0.0;
     let color = if active || response.hovered() {
         theme.accent_c32()
     } else {
@@ -190,9 +190,9 @@ pub(super) fn draw(
             ];
 
             for (display_label, length, depth, period, fade_in, fade_out, desc) in presets {
-                let is_current = (note.vibrato.length_pct - length).abs() < 0.1
-                    && (note.vibrato.depth_cents - depth).abs() < 0.1
-                    && (note.vibrato.period_ms - period).abs() < 0.1;
+                let is_current = (vibrato_param.length_pct - length).abs() < 0.1
+                    && (vibrato_param.depth_cents - depth).abs() < 0.1
+                    && (vibrato_param.period_ms - period).abs() < 0.1;
 
                 let text = egui::RichText::new(display_label)
                     .size(11.5)
@@ -219,8 +219,8 @@ pub(super) fn draw(
                         fade_out_pct: fade_out,
                         ..Default::default()
                     };
-                    if note.vibrato != vibrato {
-                        note.vibrato = vibrato;
+                    if *vibrato_param != vibrato {
+                        *vibrato_param = vibrato;
                         on_note_changed();
                     }
                     ui.memory_mut(|memory| memory.close_popup());
@@ -233,7 +233,7 @@ pub(super) fn draw(
             ui.add_space(2.0);
 
             // Remover vibrato
-            let is_empty = note.vibrato.length_pct == 0.0 || note.vibrato.depth_cents == 0.0;
+            let is_empty = vibrato_param.length_pct == 0.0 || vibrato_param.depth_cents == 0.0;
             let remove_text = egui::RichText::new(lang.tr("Remover vibrato", "Remove vibrato"))
                 .size(11.0)
                 .color(if is_empty {
@@ -255,8 +255,8 @@ pub(super) fn draw(
                     fade_out_pct: 0.0,
                     ..Default::default()
                 };
-                if note.vibrato != vibrato {
-                    note.vibrato = vibrato;
+                if *vibrato_param != vibrato {
+                    *vibrato_param = vibrato;
                     on_note_changed();
                 }
                 ui.memory_mut(|memory| memory.close_popup());

@@ -59,7 +59,7 @@ fn flyout_rect(anchor: Rect, screen: Rect, category: ContextMenuCategory) -> Rec
 
 pub(super) fn draw(
     ui: &mut egui::Ui,
-    notes: &mut Vec<UNote>,
+    notes: &mut crate::project::SharedVec<UNote>,
     state: &mut PianoRollState,
     theme: &ThemeConfig,
     lang: crate::config::AppLanguage,
@@ -269,14 +269,14 @@ pub(super) fn draw(
                                 let r_undo = ui.button(lang.tr("Desfazer  (Ctrl+Z)", "Undo  (Ctrl+Z)"));
                                 if r_undo.hovered() { state.context_menu_hovered_category = None; }
                                 if r_undo.clicked() {
-                                    state.request_undo = true;
+                                    state.push_command(EditorCommand::Undo);
                                     close_menu = true;
                                 }
 
                                 let r_redo = ui.button(lang.tr("Refazer  (Ctrl+Y)", "Redo  (Ctrl+Y)"));
                                 if r_redo.hovered() { state.context_menu_hovered_category = None; }
                                 if r_redo.clicked() {
-                                    state.request_redo = true;
+                                    state.push_command(EditorCommand::Redo);
                                     close_menu = true;
                                 }
 
@@ -285,21 +285,21 @@ pub(super) fn draw(
                                 let r_cut = ui.button(lang.tr("Recortar  (Ctrl+X)", "Cut  (Ctrl+X)"));
                                 if r_cut.hovered() { state.context_menu_hovered_category = None; }
                                 if r_cut.clicked() {
-                                    state.request_cut = true;
+                                    state.push_command(EditorCommand::Cut);
                                     close_menu = true;
                                 }
 
                                 let r_copy = ui.button(lang.tr("Copiar  (Ctrl+C)", "Copy  (Ctrl+C)"));
                                 if r_copy.hovered() { state.context_menu_hovered_category = None; }
                                 if r_copy.clicked() {
-                                    state.request_copy = true;
+                                    state.push_command(EditorCommand::Copy);
                                     close_menu = true;
                                 }
 
                                 let r_paste = ui.button(lang.tr("Colar  (Ctrl+V)", "Paste  (Ctrl+V)"));
                                 if r_paste.hovered() { state.context_menu_hovered_category = None; }
                                 if r_paste.clicked() {
-                                    state.request_paste = true;
+                                    state.push_command(EditorCommand::Paste);
                                     close_menu = true;
                                 }
 
@@ -394,7 +394,7 @@ pub(super) fn draw(
                                 );
                                 if r_export_demo.hovered() { state.context_menu_hovered_category = None; }
                                 if r_export_demo.clicked() {
-                                    state.request_export_selection_audio = true;
+                                    state.push_command(EditorCommand::ExportSelectionAudio);
                                     close_menu = true;
                                 }
 
@@ -404,7 +404,7 @@ pub(super) fn draw(
                                         "Clear cache and render again",
                                     )).color(theme.warning_c32()));
                                     if clear_cache.clicked() {
-                                        state.request_clear_selected_render_cache = true;
+                                        state.push_command(EditorCommand::ClearSelectedRenderCache);
                                         close_menu = true;
                                     }
                                 }
@@ -520,7 +520,7 @@ pub(super) fn draw(
                                                     .color(theme.success_c32())
                                                     .strong(),
                                             ).clicked() {
-                                                state.request_export_selection_audio = true;
+                                                state.push_command(EditorCommand::ExportSelectionAudio);
                                                 close_menu = true;
                                             }
                                             ui.separator();
@@ -590,11 +590,11 @@ pub(super) fn draw(
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Selecionar Notas Sobrepostas", "Select Overlapping Notes")).clicked() {
-                                                state.request_select_overlapping = true;
+                                                state.push_command(EditorCommand::SelectOverlapping);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Selecionar Fora da Escala Ativa", "Select Out of Active Scale")).clicked() {
-                                                state.request_select_out_of_scale = true;
+                                                state.push_command(EditorCommand::SelectOutOfScale);
                                                 close_menu = true;
                                             }
                                         }
@@ -603,19 +603,19 @@ pub(super) fn draw(
                                             ui.label(egui::RichText::new(lang.tr("Quantização & Grade", "Quantization & Grid")).size(11.0).color(theme.accent_c32()).strong());
                                             ui.separator();
                                             if ui.button(lang.tr("Alinhar / Quantizar Snap Atual", "Align / Quantize to Current Snap")).clicked() {
-                                                state.request_quantize_snap = true;
+                                                state.push_command(EditorCommand::QuantizeSnap);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Quantizar Durações", "Quantize Durations")).clicked() {
-                                                state.request_quantize_durations = true;
+                                                state.push_command(EditorCommand::QuantizeDurations);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Corrigir Sobreposição (Trim Overlaps)", "Fix Overlaps (Trim Overlaps)")).clicked() {
-                                                state.request_fix_overlaps = true;
+                                                state.push_command(EditorCommand::FixOverlaps);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Conectar Finais das Notas (Legato)", "Connect Note Ends (Legato)")).clicked() {
-                                                state.request_legato = true;
+                                                state.push_command(EditorCommand::Legato);
                                                 close_menu = true;
                                             }
                                         }
@@ -624,22 +624,27 @@ pub(super) fn draw(
                                             ui.label(egui::RichText::new(lang.tr("Letras & Fonemas", "Lyrics & Phonemes")).size(11.0).color(theme.accent_c32()).strong());
                                             ui.separator();
                                             if ui.button(lang.tr("Inserir Letras em Lote... (Ctrl+Shift+L)", "Insert Batch Lyrics... (Ctrl+Shift+L)")).clicked() {
-                                                state.request_batch_lyrics = true;
+                                                state.push_command(EditorCommand::OpenBatchLyrics);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Limpar Sufixos de Afinação (_A3, _C4...)", "Clean Pitch Suffixes (_A3, _C4...)")).clicked() {
-                                                state.request_clean_pitch_suffixes = true;
+                                                state.push_command(EditorCommand::CleanPitchSuffixes);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Forçar Atualização de Fonemas", "Force Phoneme Update")).clicked() {
-                                                state.request_rephonemize_note_indices = Some(
+                                                let target_indices: Vec<usize> =
                                                     if !state.selected_note_indices.is_empty() {
                                                         state.selected_note_indices.iter().copied().collect()
                                                     } else {
                                                         menu_idx_opt.into_iter().collect()
-                                                    },
-                                                );
-                                                state.request_rephonemize = true;
+                                                    };
+                                                if target_indices.is_empty() {
+                                                    state.push_command(EditorCommand::RephonemizeAll);
+                                                } else {
+                                                    state.push_command(
+                                                        EditorCommand::RephonemizeNotes(target_indices),
+                                                    );
+                                                }
                                                 close_menu = true;
                                             }
                                             ui.separator();
@@ -899,15 +904,15 @@ pub(super) fn draw(
                                             ui.label(egui::RichText::new(lang.tr("Transformações Musicais", "Musical Transforms")).size(11.0).color(theme.accent_c32()).strong());
                                             ui.separator();
                                             if ui.button(lang.tr("Humanizar Posições e Velocities", "Humanize Positions and Velocities")).clicked() {
-                                                state.request_humanize = true;
+                                                state.push_command(EditorCommand::Humanize);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Inverter Melodia (Retrógrado)", "Invert Melody (Retrograde)")).clicked() {
-                                                state.request_invert_retrograde = true;
+                                                state.push_command(EditorCommand::InvertRetrograde);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Espelhar Intervalos (Inversão)", "Mirror Intervals (Inversion)")).clicked() {
-                                                state.request_invert_intervals = true;
+                                                state.push_command(EditorCommand::InvertIntervals);
                                                 close_menu = true;
                                             }
                                         }
@@ -1082,11 +1087,11 @@ pub(super) fn draw(
 
                                             ui.separator();
                                             if ui.button(lang.tr("Pre-tunning... (Ctrl+Alt+P)", "Pre-tunning... (Ctrl+Alt+P)")).clicked() {
-                                                state.request_autopitch_window = true;
+                                                state.push_command(EditorCommand::OpenAutoPitchWindow);
                                                 close_menu = true;
                                             }
                                             if ui.button(lang.tr("Aplicar Pre-tunning Suave em Tudo", "Apply Soft Pre-tunning to All")).clicked() {
-                                                state.request_autopitch_all = true;
+                                                state.push_command(EditorCommand::AutoPitchAll);
                                                 close_menu = true;
                                             }
 

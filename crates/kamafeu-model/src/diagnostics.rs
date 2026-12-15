@@ -1,7 +1,7 @@
 //! Non-mutating structural checks for imported and scripted projects.
 
 use super::model::UProject;
-use crate::dsp::pitch::note_name_to_midi;
+use crate::pitch::note_name_to_midi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectIssueSeverity {
@@ -387,7 +387,7 @@ fn warning(kind: ProjectIssueKind, location: &str, detail: &str) -> ProjectIssue
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::model::{UNote, UProject};
+    use crate::model::{UNote, UProject};
 
     #[test]
     fn reports_import_problems_without_normalizing_them_away() {
@@ -451,16 +451,15 @@ mod tests {
         let mut project = UProject::default();
         let mut note = UNote::new("a", "C4", 0.0, 200.0);
         note.phoneme_durations_ms = vec![100.0];
-        note.phoneme_overrides
-            .push(crate::project::model::UPhonemeOverride {
-                index: 4,
-                phoneme: Some("   ".to_string()),
-                vibrato: Some(crate::dsp::pitch::VibratoParam {
-                    period_ms: f64::NAN,
-                    ..Default::default()
-                }),
+        note.phoneme_overrides.push(crate::model::UPhonemeOverride {
+            index: 4,
+            phoneme: Some("   ".to_string()),
+            vibrato: Some(crate::pitch::VibratoParam {
+                period_ms: f64::NAN,
                 ..Default::default()
-            });
+            }),
+            ..Default::default()
+        });
         project.parts[0].notes.push(note);
 
         let report = project.diagnostic_report();
@@ -499,10 +498,10 @@ mod tests {
         let mut project = UProject::default();
         project
             .markers
-            .push(crate::project::UProjectMarker::new("Verse", -1.0));
-        project.sections.push(crate::project::UProjectSection::new(
-            "Chorus", 2_000.0, 1_000.0,
-        ));
+            .push(crate::UProjectMarker::new("Verse", -1.0));
+        project
+            .sections
+            .push(crate::UProjectSection::new("Chorus", 2_000.0, 1_000.0));
 
         let report = project.diagnostic_report();
         assert!(report

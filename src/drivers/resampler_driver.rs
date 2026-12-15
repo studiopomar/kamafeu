@@ -328,6 +328,7 @@ impl KnownResampler {
         if let Ok(mut guard) = HIFISAMPLER_READY_CACHE.lock() {
             guard.clear();
         }
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         crate::dsp::catalina::clear_model_cache();
     }
 

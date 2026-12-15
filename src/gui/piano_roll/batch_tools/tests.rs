@@ -145,7 +145,8 @@ fn pitch_and_vibrato_copy_are_independent_and_do_not_change_source() {
         time_offset_ms: 50.0,
         pitch_offset_cents: -80.0,
         shape: "s".into(),
-    }];
+    }]
+    .into();
     notes[0].vibrato.length_pct = 60.0;
     notes[1].vibrato.depth_cents = 70.0;
     let pitch = build_preview(&session(Action::CopyPitch, notes.clone(), &[0, 1])).unwrap();
@@ -349,16 +350,17 @@ fn transformed_notes_roundtrip_aps_ustx_and_one_undo_step() {
         time_offset_ms: 20.0,
         pitch_offset_cents: 35.0,
         shape: "s".into(),
-    }];
+    }]
+    .into();
     let mut operation = session(Action::Stretch, source.clone(), &[0, 1]);
     operation.parameters.percent = 150.0;
     let preview = build_preview(&operation).unwrap();
     let mut project = crate::project::model::UProject::default();
-    project.parts[0].notes = source;
+    project.parts[0].notes = source.into();
     let before = project.clone();
     let mut history = crate::gui::history::UndoManager::default();
     history.push_state(before.clone());
-    project.parts[0].notes = preview.result;
+    project.parts[0].notes = preview.result.into();
     let after = project.clone();
     let undone = history.undo(project).unwrap();
     assert_eq!(undone, before);

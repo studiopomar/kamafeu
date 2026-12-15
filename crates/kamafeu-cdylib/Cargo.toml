@@ -1,0 +1,54 @@
+[package]
+name = "kamafeu-cdylib"
+version = "4.0.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Thin cdylib wrapper crate for Kamafeu Studio Android and WebAssembly targets"
+license = "MIT"
+
+[lib]
+name = "kamafeu_cdylib"
+crate-type = ["cdylib"]
+
+[package.metadata.android]
+package = "com.studiopomar.kamafeu"
+apk_name = "kamafeu"
+min_sdk_version = 21
+target_sdk_version = 34
+resources = "../../res"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_EXTERNAL_STORAGE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WRITE_EXTERNAL_STORAGE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.MANAGE_EXTERNAL_STORAGE"
+
+[package.metadata.android.application]
+label = "Kamafeu Studio"
+icon = "@mipmap/ic_launcher"
+theme = "@android:style/Theme.NoTitleBar.Fullscreen"
+
+[package.metadata.android.application.activity]
+label = "Kamafeu Studio"
+orientation = "sensor"
+
+[dependencies]
+kamafeu = { path = "../..", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "android-native-activity"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "HtmlInputElement", "FileList", "File", "FileReader", "Event", "EventTarget", "Location", "console", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioParam"] }
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+console_log = { version = "1.0", features = ["color"] }
+log = "0.4"

@@ -1,4 +1,4 @@
-use crate::project::model::UProject;
+use kamafeu_model::UProject;
 use std::fs;
 use std::path::Path;
 
@@ -31,7 +31,7 @@ impl ApsFormat {
             migrate_project_schema(&mut project);
             return Ok(project);
         }
-        crate::formats::UstxFormat::parse_str(clean)
+        crate::UstxFormat::parse_str(clean)
     }
 
     /// Parses an APS document and reports compatibility work performed while
@@ -51,7 +51,7 @@ impl ApsFormat {
         let project = Self::parse_str(clean)?;
         let mut report = ApsMigrationReport {
             source_version,
-            target_version: crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION,
+            target_version: kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION,
             warnings: Vec::new(),
         };
         if source_version == 0 {
@@ -91,32 +91,32 @@ impl ApsFormat {
         path: P,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut project = project.clone();
-        if project.schema_version > crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION {
+        if project.schema_version > kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION {
             return Err(format!(
                 "não é seguro salvar APS da versão futura {} (host conhece até {})",
                 project.schema_version,
-                crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION
+                kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION
             )
             .into());
         }
-        project.schema_version = crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION;
+        project.schema_version = kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION;
         project.normalize();
         let json_str = serde_json::to_string_pretty(&project)?;
-        fs::write(path, json_str)?;
+        super::write_atomic(path, json_str)?;
         Ok(())
     }
 }
 
 fn migrate_project_schema(project: &mut UProject) {
-    if project.schema_version < crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION {
-        project.schema_version = crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION;
+    if project.schema_version < kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION {
+        project.schema_version = kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::model::{
+    use kamafeu_model::{
         NativeVoicebankReference, UNote, UProjectExtension, UProjectRenderChunk,
         UProjectRenderState,
     };
@@ -140,7 +140,7 @@ mod tests {
             style_id: "natural".into(),
             source_path_hint: Some("/voicebanks/iris.kfv".into()),
         });
-        proj.phonemizer = Some(crate::phonemizer::PhonemizerMode::PortugueseBrapaVCCV);
+        proj.phonemizer = Some(kamafeu_model::PhonemizerMode::PortugueseBrapaVCCV);
         proj.resampler = Some("straycat-rs (UtaUtaUtau)".to_string());
         proj.wavtool = Some("wavtool-yawu".to_string());
         proj.flags = "P86Q5".to_string();
@@ -173,21 +173,21 @@ mod tests {
         note.envelope.p5 = 45.0;
         note.envelope.crossfade_ms = 60.0;
         note.phoneme_overrides
-            .push(crate::project::model::UPhonemeOverride {
+            .push(kamafeu_model::UPhonemeOverride {
                 index: 0,
                 phoneme: Some("k a".to_string()),
                 native_unit_id: Some("ka-natural-take2".into()),
                 native_layer_id: Some("natural-c4".into()),
                 flags: Some("P86Qcustom".to_string()),
-                envelope: Some(crate::dsp::envelope::UtauEnvelope {
+                envelope: Some(kamafeu_model::UtauEnvelope {
                     p2: 12.0,
                     ..Default::default()
                 }),
-                vibrato: Some(crate::dsp::pitch::VibratoParam {
+                vibrato: Some(kamafeu_model::VibratoParam {
                     length_pct: 40.0,
                     ..Default::default()
                 }),
-                pitch_bend: Some(crate::project::model::UPitchBend {
+                pitch_bend: Some(kamafeu_model::UPitchBend {
                     portamento_length_ms: 55.0,
                     ..Default::default()
                 }),
@@ -211,7 +211,7 @@ mod tests {
         );
         assert_eq!(
             loaded.phonemizer,
-            Some(crate::phonemizer::PhonemizerMode::PortugueseBrapaVCCV)
+            Some(kamafeu_model::PhonemizerMode::PortugueseBrapaVCCV)
         );
         assert_eq!(
             loaded.resampler.as_deref(),
@@ -271,27 +271,10 @@ mod tests {
         let (project, report) = ApsFormat::parse_str_with_report(&legacy.to_string()).unwrap();
         assert_eq!(
             project.schema_version,
-            crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION
+            kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION
         );
         assert!(project.render_state.is_none());
         assert!(report.warnings.iter().any(|warning| warning.contains("v4")));
-    }
-
-    #[test]
-    fn test_compute_next_incremental_path() {
-        use crate::gui::KamafeuStudioApp;
-
-        let temp = tempfile::tempdir().unwrap();
-        let base_path = temp.path().join("my_song.aps");
-
-        // Initial incremental from my_song.aps should be my_song_v2.aps
-        let v2 = KamafeuStudioApp::compute_next_incremental_path(&base_path);
-        assert_eq!(v2.file_name().unwrap(), "my_song_v2.aps");
-
-        // If my_song_v2.aps exists on disk, next is v3
-        std::fs::write(&v2, "{}").unwrap();
-        let v3 = KamafeuStudioApp::compute_next_incremental_path(&v2);
-        assert_eq!(v3.file_name().unwrap(), "my_song_v3.aps");
     }
 
     #[test]
@@ -302,12 +285,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             project.schema_version,
-            crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION
+            kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION
         );
         assert_eq!(report.source_version, 0);
         assert_eq!(
             report.target_version,
-            crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION
+            kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION
         );
         assert!(!report.warnings.is_empty());
     }
@@ -334,11 +317,11 @@ mod tests {
         let (project, report) = ApsFormat::parse_str_with_report(content).unwrap();
         assert_eq!(
             project.schema_version,
-            crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION
+            kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION
         );
         assert_eq!(
             report.target_version,
-            crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION
+            kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION
         );
         assert!(report
             .warnings
@@ -358,7 +341,7 @@ mod tests {
         let (project, report) = ApsFormat::parse_str_with_report(content).unwrap();
         assert_eq!(
             project.schema_version,
-            crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION
+            kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION
         );
         assert!(report
             .warnings
@@ -369,7 +352,7 @@ mod tests {
     #[test]
     fn future_aps_schema_is_not_silently_downgraded_on_save() {
         let mut project = UProject::default();
-        project.schema_version = crate::project::model::CURRENT_PROJECT_SCHEMA_VERSION + 1;
+        project.schema_version = kamafeu_model::CURRENT_PROJECT_SCHEMA_VERSION + 1;
         let path = tempfile::tempdir().unwrap().path().join("future.aps");
         let error = ApsFormat::save_file(&project, path).expect_err("future schema");
         assert!(error.to_string().contains("versão futura"));
@@ -386,7 +369,7 @@ mod master_eq_project_tests {
         assert!(!legacy.contains("master_fx"));
         assert!(ApsFormat::parse_str(&legacy).unwrap().master_fx.is_none());
         let mut project = project;
-        let mut config = crate::audio::FxRackConfig::default();
+        let mut config = kamafeu_model::FxRackConfig::default();
         config.master_enabled = true;
         config.eq.gains[17] = 7.0;
         project.master_fx = Some(config);

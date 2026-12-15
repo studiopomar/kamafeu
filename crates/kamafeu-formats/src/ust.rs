@@ -2,10 +2,10 @@ use encoding_rs::SHIFT_JIS;
 use std::fs;
 use std::path::Path;
 
-use crate::dsp::envelope::UtauEnvelope;
-use crate::dsp::pitch::midi_to_note_name;
-use crate::dsp::pitch::VibratoParam;
-use crate::project::model::{UNote, UPitchBend, UPitchBendPoint, UProject, UVoicePart};
+use kamafeu_model::midi_to_note_name;
+use kamafeu_model::UtauEnvelope;
+use kamafeu_model::VibratoParam;
+use kamafeu_model::{UNote, UPitchBend, UPitchBendPoint, UProject, UVoicePart};
 
 pub struct UstFormat;
 
@@ -121,7 +121,7 @@ impl UstFormat {
                             }
 
                             note.pitch_bend = UPitchBend {
-                                points: pb_points,
+                                points: pb_points.into(),
                                 snap_first: false,
                                 ..UPitchBend::default()
                             };
@@ -302,8 +302,8 @@ impl UstFormat {
 
         if !notes.is_empty() {
             let mut part = UVoicePart::new("UST Import", 0);
-            part.notes = notes;
-            project.parts = vec![part];
+            part.notes = notes.into();
+            project.parts = vec![part].into();
         }
 
         Ok(project)
@@ -320,7 +320,7 @@ impl UstFormat {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let content = Self::to_ust_string(project);
         let (bytes, _, _) = SHIFT_JIS.encode(&content);
-        fs::write(path, bytes)?;
+        super::write_atomic(path, bytes)?;
         Ok(())
     }
 
@@ -330,10 +330,10 @@ impl UstFormat {
         out.push_str(&format!("Tempo={:.2}\n", project.bpm));
         out.push_str("Tracks=1\n");
 
-        let notes = if !project.parts.is_empty() {
+        let notes: &[UNote] = if !project.parts.is_empty() {
             &project.parts[0].notes
         } else {
-            &Vec::new()
+            &[]
         };
 
         let mut curr_ms = 0.0f64;

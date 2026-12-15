@@ -129,7 +129,7 @@ pub fn draw_phoneme_ruler(
     ui: &mut egui::Ui,
     theme: &ThemeConfig,
     state: &mut PianoRollState,
-    notes: &mut [UNote],
+    notes: &mut crate::project::SharedVec<UNote>,
     voicebank: Option<&Voicebank>,
     is_diffsinger: bool,
     _ruler_rect: Rect,
@@ -388,7 +388,8 @@ pub fn draw_phoneme_ruler(
                     successors
                 };
 
-                for (note_index, note) in notes.iter_mut().enumerate() {
+                let mut pending_note_edits: Vec<(usize, Box<dyn FnOnce(&mut UNote)>)> = Vec::new();
+                for (note_index, note) in notes.iter().enumerate() {
                     let note_position_ms = if note.position_ms.is_finite() {
                         note.position_ms
                     } else {
@@ -529,13 +530,23 @@ pub fn draw_phoneme_ruler(
                                     || note.expressions.preutter_offset_ms != 0.0
                                     || note.expressions.overlap_offset_ms != 0.0
                                 {
-                                    note.expressions.consonant_timing_offset_ms = 0.0;
-                                    note.expressions.preutter_offset_ms = 0.0;
-                                    note.expressions.overlap_offset_ms = 0.0;
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(|note| {
+                                            note.expressions.consonant_timing_offset_ms = 0.0;
+                                            note.expressions.preutter_offset_ms = 0.0;
+                                            note.expressions.overlap_offset_ms = 0.0;
+                                        }),
+                                    ));
                                     state.continuous_edit_dirty = true;
                                 }
                                 if !note.phoneme_durations_ms.is_empty() {
-                                    note.phoneme_durations_ms.clear();
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(|note| {
+                                            note.phoneme_durations_ms.clear();
+                                        }),
+                                    ));
                                     state.phoneme_cache_hash = 0;
                                     state.continuous_edit_dirty = true;
                                 }
@@ -928,8 +939,13 @@ pub fn draw_phoneme_ruler(
                                         }
                                         if ui.input(|i| i.pointer.secondary_clicked()) {
                                             on_before_change();
-                                            note.envelope.reset_point(pt_i);
-                                            note.envelope.normalize(note.duration_ms);
+                                            pending_note_edits.push((
+                                                note_index,
+                                                Box::new(move |note| {
+                                                    note.envelope.reset_point(pt_i);
+                                                    note.envelope.normalize(note.duration_ms);
+                                                }),
+                                            ));
                                             state.continuous_edit_dirty = true;
                                             on_note_changed();
                                         }
@@ -1171,19 +1187,24 @@ pub fn draw_phoneme_ruler(
                                 }
                                 if block_response.secondary_clicked() {
                                     on_before_change();
-                                    if let Some(override_item) = note
-                                        .phoneme_overrides
-                                        .iter_mut()
-                                        .find(|item| item.index == index)
-                                    {
-                                        // Equivalent to OpenUtau's "clear phoneme
-                                        // timing": the canvas edits timing deltas,
-                                        // never an independent P1-P5 shape.
-                                        override_item.preutter_delta_ms = None;
-                                        override_item.overlap_delta_ms = None;
-                                        override_item.attack_time_delta_ms = None;
-                                        override_item.release_time_delta_ms = None;
-                                    }
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(move |note| {
+                                            if let Some(override_item) = note
+                                                .phoneme_overrides
+                                                .iter_mut()
+                                                .find(|item| item.index == index)
+                                            {
+                                                // Equivalent to OpenUtau's "clear phoneme
+                                                // timing": the canvas edits timing deltas,
+                                                // never an independent P1-P5 shape.
+                                                override_item.preutter_delta_ms = None;
+                                                override_item.overlap_delta_ms = None;
+                                                override_item.attack_time_delta_ms = None;
+                                                override_item.release_time_delta_ms = None;
+                                            }
+                                        }),
+                                    ));
                                     state.continuous_edit_dirty = true;
                                     on_note_changed();
                                 }
@@ -1249,12 +1270,17 @@ pub fn draw_phoneme_ruler(
                                                         .iter()
                                                         .any(|item| item.index == target_index)
                                                 {
-                                                    note.phoneme_overrides.push(
-                                                        crate::project::model::UPhonemeOverride {
-                                                            index: target_index,
-                                                            ..Default::default()
-                                                        },
-                                                    );
+                                                    pending_note_edits.push((
+                                                        note_index,
+                                                        Box::new(move |note| {
+                                                            note.phoneme_overrides.push(
+                                                                crate::project::model::UPhonemeOverride {
+                                                                    index: target_index,
+                                                                    ..Default::default()
+                                                                },
+                                                            );
+                                                        }),
+                                                    ));
                                                 }
                                                 state.dragging_phoneme_envelope_pt =
                                                     Some((target_note, target_index, point_index));
@@ -1272,25 +1298,30 @@ pub fn draw_phoneme_ruler(
                                                 (note_index, index)
                                             };
                                             if target_note == note_index {
-                                                if let Some(override_item) = note
-                                                    .phoneme_overrides
-                                                    .iter_mut()
-                                                    .find(|item| item.index == target_index)
-                                                {
-                                                    match point_index {
-                                                        0 => override_item.preutter_delta_ms = None,
-                                                        1 => {
-                                                            override_item.attack_time_delta_ms =
-                                                                None
+                                                pending_note_edits.push((
+                                                    note_index,
+                                                    Box::new(move |note| {
+                                                        if let Some(override_item) = note
+                                                            .phoneme_overrides
+                                                            .iter_mut()
+                                                            .find(|item| item.index == target_index)
+                                                        {
+                                                            match point_index {
+                                                                0 => override_item.preutter_delta_ms = None,
+                                                                1 => {
+                                                                    override_item.attack_time_delta_ms =
+                                                                        None
+                                                                }
+                                                                3 => {
+                                                                    override_item.release_time_delta_ms =
+                                                                        None
+                                                                }
+                                                                4 => override_item.overlap_delta_ms = None,
+                                                                _ => {}
+                                                            }
                                                         }
-                                                        3 => {
-                                                            override_item.release_time_delta_ms =
-                                                                None
-                                                        }
-                                                        4 => override_item.overlap_delta_ms = None,
-                                                        _ => {}
-                                                    }
-                                                }
+                                                    }),
+                                                ));
                                             }
                                             state.continuous_edit_dirty = true;
                                             on_note_changed();
@@ -1308,7 +1339,7 @@ pub fn draw_phoneme_ruler(
                                                 .clamp(-2_000.0, (*duration).max(1.0) + 2_000.0);
                                             if let Some(override_item) = note
                                                 .phoneme_overrides
-                                                .iter_mut()
+                                                .iter()
                                                 .find(|item| item.index == index)
                                             {
                                                 let current_delta = match drag_point {
@@ -1320,68 +1351,80 @@ pub fn draw_phoneme_ruler(
                                                         .unwrap_or(0.0),
                                                     _ => 0.0,
                                                 };
-                                                let updated = match drag_point {
-                                                    // P0: position is -preutter.
-                                                    0 => {
-                                                        override_item.preutter_delta_ms = Some(
-                                                            (-time
-                                                                - cached_phone.map_or(0.0, |p| {
-                                                                    p.auto_preutter_ms
-                                                                }))
-                                                            .clamp(-2_000.0, 2_000.0),
-                                                        );
-                                                        true
+                                                let auto_preutter = cached_phone
+                                                    .map_or(0.0, |p| p.auto_preutter_ms);
+                                                let fade_out = cached_phone.map_or(35.0, |p| {
+                                                    if p.tail_overlap_ms > 0.0 {
+                                                        p.tail_overlap_ms
+                                                    } else {
+                                                        35.0
                                                     }
-                                                    // P1: attack-time delta is measured from the
-                                                    // OpenUtau fade-in baseline.
-                                                    1 => {
-                                                        let base = points[1].0 - current_delta;
-                                                        override_item.attack_time_delta_ms = Some(
-                                                            (time - base).clamp(-2_000.0, 2_000.0),
-                                                        );
-                                                        true
-                                                    }
-                                                    // P3: release delta is measured backwards from
-                                                    // the fade-out baseline.
-                                                    3 => {
-                                                        let fade_out =
-                                                            cached_phone.map_or(35.0, |p| {
-                                                                if p.tail_overlap_ms > 0.0 {
-                                                                    p.tail_overlap_ms
-                                                                } else {
-                                                                    35.0
+                                                });
+                                                let p1_x = points[1].0;
+                                                let p2_x = points[2].0;
+                                                let p4_x = points[4].0;
+                                                let overlap_base = cached_phone.map_or(0.0, |p| {
+                                                    -p.preutter_ms + p.auto_overlap_ms
+                                                });
+                                                if matches!(drag_point, 0 | 1 | 3 | 4) {
+                                                    pending_note_edits.push((
+                                                        note_index,
+                                                        Box::new(move |note| {
+                                                            if let Some(override_item) = note
+                                                                .phoneme_overrides
+                                                                .iter_mut()
+                                                                .find(|item| item.index == index)
+                                                            {
+                                                                match drag_point {
+                                                                    0 => {
+                                                                        override_item.preutter_delta_ms =
+                                                                            Some(
+                                                                                (-time - auto_preutter)
+                                                                                    .clamp(-2_000.0, 2_000.0),
+                                                                            );
+                                                                    }
+                                                                    1 => {
+                                                                        let base = p1_x - current_delta;
+                                                                        override_item.attack_time_delta_ms =
+                                                                            Some(
+                                                                                (time - base)
+                                                                                    .clamp(-2_000.0, 2_000.0),
+                                                                            );
+                                                                    }
+                                                                    3 => {
+                                                                        let base = p2_x.max(p4_x - fade_out);
+                                                                        override_item.release_time_delta_ms =
+                                                                            Some(
+                                                                                (base - time)
+                                                                                    .clamp(-2_000.0, 2_000.0),
+                                                                            );
+                                                                    }
+                                                                    4 => {
+                                                                        override_item.overlap_delta_ms =
+                                                                            Some(
+                                                                                (time - overlap_base)
+                                                                                    .clamp(-2_000.0, 2_000.0),
+                                                                            );
+                                                                    }
+                                                                    _ => {}
                                                                 }
-                                                            });
-                                                        let base =
-                                                            points[2].0.max(points[4].0 - fade_out);
-                                                        override_item.release_time_delta_ms = Some(
-                                                            (base - time).clamp(-2_000.0, 2_000.0),
-                                                        );
-                                                        true
-                                                    }
-                                                    // P4 belongs to the next adjacent phoneme's
-                                                    // overlap, as in OpenUtau.
-                                                    4 => {
-                                                        let base = cached_phone.map_or(0.0, |p| {
-                                                            -p.preutter_ms + p.auto_overlap_ms
-                                                        });
-                                                        override_item.overlap_delta_ms = Some(
-                                                            (time - base).clamp(-2_000.0, 2_000.0),
-                                                        );
-                                                        true
-                                                    }
-                                                    _ => false,
-                                                };
-                                                if updated {
+                                                            }
+                                                        }),
+                                                    ));
                                                     state.continuous_edit_dirty = true;
                                                 }
                                             } else {
-                                                note.phoneme_overrides.push(
-                                                    crate::project::model::UPhonemeOverride {
-                                                        index,
-                                                        ..Default::default()
-                                                    },
-                                                );
+                                                pending_note_edits.push((
+                                                    note_index,
+                                                    Box::new(move |note| {
+                                                        note.phoneme_overrides.push(
+                                                            crate::project::model::UPhonemeOverride {
+                                                                index,
+                                                                ..Default::default()
+                                                            },
+                                                        );
+                                                    }),
+                                                ));
                                             }
                                         }
                                     }
@@ -1473,12 +1516,17 @@ pub fn draw_phoneme_ruler(
                                             .iter()
                                             .any(|item| item.index == index)
                                         {
-                                            note.phoneme_overrides.push(
-                                                crate::project::model::UPhonemeOverride {
-                                                    index,
-                                                    ..Default::default()
-                                                },
-                                            );
+                                            pending_note_edits.push((
+                                                note_index,
+                                                Box::new(move |note| {
+                                                    note.phoneme_overrides.push(
+                                                        crate::project::model::UPhonemeOverride {
+                                                            index,
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                }),
+                                            ));
                                         }
                                         state.dragging_diffsinger_phone_onset =
                                             Some((note_index, index, offset_ms));
@@ -1866,15 +1914,28 @@ pub fn draw_phoneme_ruler(
                                                     if note.phoneme_durations_ms.len()
                                                         != subphonemes.len()
                                                     {
-                                                        note.phoneme_durations_ms = subphonemes
+                                                        let init_durs: Vec<f64> = subphonemes
                                                             .iter()
                                                             .map(|s| s.2)
                                                             .collect();
+                                                        let first_val = init_durs
+                                                            .get(boundary_index - 1)
+                                                            .copied()
+                                                            .unwrap_or(50.0);
+                                                        pending_note_edits.push((
+                                                            note_index,
+                                                            Box::new(move |note| {
+                                                                note.phoneme_durations_ms =
+                                                                    init_durs;
+                                                            }),
+                                                        ));
+                                                        first_val
+                                                    } else {
+                                                        note.phoneme_durations_ms
+                                                            .get(boundary_index - 1)
+                                                            .copied()
+                                                            .unwrap_or(50.0)
                                                     }
-                                                    note.phoneme_durations_ms
-                                                        .get(boundary_index - 1)
-                                                        .copied()
-                                                        .unwrap_or(50.0)
                                                 } else {
                                                     note.phoneme_overrides
                                                         .iter()
@@ -1897,13 +1958,27 @@ pub fn draw_phoneme_ruler(
                                             }) {
                                                 on_before_change();
                                                 if can_edit_manual_split {
-                                                    note.phoneme_durations_ms.clear();
-                                                } else if let Some(item) = note
-                                                    .phoneme_overrides
-                                                    .iter_mut()
-                                                    .find(|item| item.index == boundary_index)
-                                                {
-                                                    item.offset_ms = None;
+                                                    pending_note_edits.push((
+                                                        note_index,
+                                                        Box::new(|note| {
+                                                            note.phoneme_durations_ms.clear();
+                                                        }),
+                                                    ));
+                                                } else {
+                                                    pending_note_edits.push((
+                                                        note_index,
+                                                        Box::new(move |note| {
+                                                            if let Some(item) = note
+                                                                .phoneme_overrides
+                                                                .iter_mut()
+                                                                .find(|item| {
+                                                                    item.index == boundary_index
+                                                                })
+                                                            {
+                                                                item.offset_ms = None;
+                                                            }
+                                                        }),
+                                                    ));
                                                 }
                                                 state.phoneme_cache_hash = 0;
                                                 state.continuous_edit_dirty = true;
@@ -2337,7 +2412,12 @@ pub fn draw_phoneme_ruler(
                                 }
                                 if handle_resp.secondary_clicked() || handle_resp.double_clicked() {
                                     on_before_change();
-                                    note.expressions.consonant_timing_offset_ms = 0.0;
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(|note| {
+                                            note.expressions.consonant_timing_offset_ms = 0.0;
+                                        }),
+                                    ));
                                     state.phoneme_cache_hash = 0;
                                     state.continuous_edit_dirty = true;
                                     on_note_changed();
@@ -2353,51 +2433,54 @@ pub fn draw_phoneme_ruler(
                             if let Some(pos) = pointer_pos {
                                 let delta_px = (pos.x + timeline_scroll_x) - init_x;
                                 let delta_ms = delta_px as f64 / px_per_ms;
-                                match drag_kind {
-                                    0 => {
-                                        let preutter = (base_preutter_ms + init_val - delta_ms)
-                                            .clamp(0.0, 600.0);
-                                        note.expressions.preutter_offset_ms =
-                                            preutter - base_preutter_ms;
-                                        let overlap = (base_overlap_ms
-                                            + note.expressions.overlap_offset_ms)
-                                            .clamp(0.0, preutter);
-                                        note.expressions.overlap_offset_ms =
-                                            overlap - base_overlap_ms;
-                                    }
-                                    1 => {
-                                        let overlap = (base_overlap_ms + init_val + delta_ms)
-                                            .clamp(0.0, active_preutter_ms.max(0.0));
-                                        note.expressions.overlap_offset_ms =
-                                            overlap - base_overlap_ms;
-                                    }
-                                    2 => {
-                                        apply_consonant_timing_drag(
-                                            note,
-                                            oto_consonant,
-                                            init_val,
-                                            delta_ms,
-                                        );
-                                    }
-                                    3 => {
-                                        let new_pos = (init_val + delta_ms).max(0.0);
-                                        let end_time = note.position_ms + note.duration_ms;
-                                        if new_pos < end_time - 15.0 {
-                                            note.duration_ms = end_time - new_pos;
-                                            note.position_ms = new_pos;
+                                pending_note_edits.push((
+                                    note_index,
+                                    Box::new(move |note| match drag_kind {
+                                        0 => {
+                                            let preutter = (base_preutter_ms + init_val - delta_ms)
+                                                .clamp(0.0, 600.0);
+                                            note.expressions.preutter_offset_ms =
+                                                preutter - base_preutter_ms;
+                                            let overlap = (base_overlap_ms
+                                                + note.expressions.overlap_offset_ms)
+                                                .clamp(0.0, preutter);
+                                            note.expressions.overlap_offset_ms =
+                                                overlap - base_overlap_ms;
                                         }
-                                    }
-                                    4 => {
-                                        let new_fadeout =
-                                            (init_val - delta_ms).clamp(0.0, note.duration_ms);
-                                        note.envelope.p5 = new_fadeout;
-                                    }
-                                    5 => {
-                                        let new_dur = (init_val + delta_ms).max(20.0);
-                                        note.duration_ms = new_dur;
-                                    }
-                                    _ => {}
-                                }
+                                        1 => {
+                                            let overlap = (base_overlap_ms + init_val + delta_ms)
+                                                .clamp(0.0, active_preutter_ms.max(0.0));
+                                            note.expressions.overlap_offset_ms =
+                                                overlap - base_overlap_ms;
+                                        }
+                                        2 => {
+                                            apply_consonant_timing_drag(
+                                                note,
+                                                oto_consonant,
+                                                init_val,
+                                                delta_ms,
+                                            );
+                                        }
+                                        3 => {
+                                            let new_pos = (init_val + delta_ms).max(0.0);
+                                            let end_time = note.position_ms + note.duration_ms;
+                                            if new_pos < end_time - 15.0 {
+                                                note.duration_ms = end_time - new_pos;
+                                                note.position_ms = new_pos;
+                                            }
+                                        }
+                                        4 => {
+                                            let new_fadeout =
+                                                (init_val - delta_ms).clamp(0.0, note.duration_ms);
+                                            note.envelope.p5 = new_fadeout;
+                                        }
+                                        5 => {
+                                            let new_dur = (init_val + delta_ms).max(20.0);
+                                            note.duration_ms = new_dur;
+                                        }
+                                        _ => {}
+                                    }),
+                                ));
                                 state.continuous_edit_dirty = true;
                             }
                         }
@@ -2416,7 +2499,12 @@ pub fn draw_phoneme_ruler(
                                     as f64)
                                     * 200.0;
                                 if pt_idx < 5 {
-                                    note.envelope.set_point(pt_idx, time, volume, duration);
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(move |note| {
+                                            note.envelope.set_point(pt_idx, time, volume, duration);
+                                        }),
+                                    ));
                                 }
                                 state.continuous_edit_dirty = true;
                             }
@@ -2434,13 +2522,18 @@ pub fn draw_phoneme_ruler(
                                     let offset = ((pos.x - x_start) as f64 / px_per_ms as f64
                                         - *rel_pos)
                                         .clamp(-2_000.0, 2_000.0);
-                                    if let Some(item) = note
-                                        .phoneme_overrides
-                                        .iter_mut()
-                                        .find(|item| item.index == phone_idx)
-                                    {
-                                        item.offset_ms = Some(offset);
-                                    }
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(move |note| {
+                                            if let Some(item) = note
+                                                .phoneme_overrides
+                                                .iter_mut()
+                                                .find(|item| item.index == phone_idx)
+                                            {
+                                                item.offset_ms = Some(offset);
+                                            }
+                                        }),
+                                    ));
                                     state.continuous_edit_dirty = true;
                                 }
                             }
@@ -2462,8 +2555,14 @@ pub fn draw_phoneme_ruler(
                                     let min_dur = 15.0f64.min(pair_total / 2.0);
                                     let new_left =
                                         (init_val + delta_ms).clamp(min_dur, pair_total - min_dur);
-                                    note.phoneme_durations_ms[boundary - 1] = new_left;
-                                    note.phoneme_durations_ms[boundary] = pair_total - new_left;
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(move |note| {
+                                            note.phoneme_durations_ms[boundary - 1] = new_left;
+                                            note.phoneme_durations_ms[boundary] =
+                                                pair_total - new_left;
+                                        }),
+                                    ));
                                     state.phoneme_cache_hash = 0;
                                     state.continuous_edit_dirty = true;
                                 } else if !can_edit_manual_split {
@@ -2474,24 +2573,35 @@ pub fn draw_phoneme_ruler(
                                     let new_offset = (init_val
                                         + delta_ms.clamp(min_delta, max_delta))
                                     .clamp(-500.0, 500.0);
-                                    if let Some(item) = note
-                                        .phoneme_overrides
-                                        .iter_mut()
-                                        .find(|item| item.index == boundary)
-                                    {
-                                        item.offset_ms = Some(new_offset);
-                                    } else {
-                                        note.phoneme_overrides.push(UPhonemeOverride {
-                                            index: boundary,
-                                            offset_ms: Some(new_offset),
-                                            ..UPhonemeOverride::default()
-                                        });
-                                    }
+                                    pending_note_edits.push((
+                                        note_index,
+                                        Box::new(move |note| {
+                                            if let Some(item) = note
+                                                .phoneme_overrides
+                                                .iter_mut()
+                                                .find(|item| item.index == boundary)
+                                            {
+                                                item.offset_ms = Some(new_offset);
+                                            } else {
+                                                note.phoneme_overrides.push(UPhonemeOverride {
+                                                    index: boundary,
+                                                    offset_ms: Some(new_offset),
+                                                    ..UPhonemeOverride::default()
+                                                });
+                                            }
+                                        }),
+                                    ));
                                     state.phoneme_cache_hash = 0;
                                     state.continuous_edit_dirty = true;
                                 }
                             }
                         }
+                    }
+                }
+
+                for (note_idx, apply) in pending_note_edits {
+                    if let Some(note) = notes.get_mut(note_idx) {
+                        apply(note);
                     }
                 }
 

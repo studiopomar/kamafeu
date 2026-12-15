@@ -2,6 +2,7 @@ use crate::drivers::{ResamplerArgs, ResamplerDriver, ResamplerExecutionInfo};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -223,6 +224,9 @@ pub fn clear_memory_cache() {
     state.insertion_order.clear();
     state.total_samples = 0;
     cvar.notify_all();
+    drop(state);
+    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    crate::drivers::tainah_ffi::clear_memory_cache();
 }
 
 pub fn get_memory_cache_stats() -> (usize, usize) {

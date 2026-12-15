@@ -1,6 +1,17 @@
-use crate::dsp::envelope::UtauEnvelope;
-use crate::dsp::pitch::{midi_to_note_name, note_name_to_midi, VibratoParam};
+use crate::diffsinger_types::{DiffSingerPhonemizer, ExecutionProvider};
+use crate::envelope::UtauEnvelope;
+use crate::fx_settings::FxRackConfig;
+use crate::phonemizer_mode::PhonemizerMode;
+use crate::pitch::{midi_to_note_name, note_name_to_midi, VibratoParam};
+use crate::shared::SharedVec;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_PROJECT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn allocate_project_revision() -> u64 {
+    NEXT_PROJECT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Controls how explicit phonetic data from an imported project is treated.
 /// Preserve is intentionally the compatibility default: imported aliases are
@@ -33,7 +44,7 @@ pub struct UExpressionPoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UPitchBend {
-    pub points: Vec<UPitchBendPoint>,
+    pub points: SharedVec<UPitchBendPoint>,
     pub snap_first: bool,
     pub portamento_start_ms: f64,
     pub portamento_length_ms: f64,
@@ -43,7 +54,7 @@ pub struct UPitchBend {
 impl Default for UPitchBend {
     fn default() -> Self {
         Self {
-            points: Vec::new(),
+            points: SharedVec::new(),
             snap_first: true,
             portamento_start_ms: -40.0,
             portamento_length_ms: 80.0,
@@ -71,7 +82,7 @@ impl UPitchBend {
             } else {
                 0.0
             };
-            self.points = vec![
+            self.points = SharedVec::from(vec![
                 UPitchBendPoint {
                     time_offset_ms: start,
                     pitch_offset_cents: first_offset,
@@ -82,7 +93,7 @@ impl UPitchBend {
                     pitch_offset_cents: 0.0,
                     shape: self.portamento_shape.clone(),
                 },
-            ];
+            ]);
         }
     }
 
@@ -119,7 +130,7 @@ impl UPitchBend {
             }
             points
         } else {
-            let mut points = self.points.clone();
+            let mut points = self.points.as_slice().to_vec();
             points.sort_by(|left, right| {
                 left.time_offset_ms
                     .partial_cmp(&right.time_offset_ms)
@@ -628,15 +639,15 @@ pub struct UTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diffsinger_speaker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diffsinger_phonemizer: Option<crate::voicebank::diffsinger::DiffSingerPhonemizer>,
+    pub diffsinger_phonemizer: Option<DiffSingerPhonemizer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diffsinger_provider: Option<crate::voicebank::diffsinger::ExecutionProvider>,
+    pub diffsinger_provider: Option<ExecutionProvider>,
     /// Stable KFV 2 identity for this track. The legacy path above remains a
     /// location hint so older projects and imports remain readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_voicebank: Option<NativeVoicebankReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phonemizer: Option<crate::phonemizer::PhonemizerMode>,
+    pub phonemizer: Option<PhonemizerMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resampler: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -650,15 +661,15 @@ pub struct UTrack {
     pub mute: bool,
     pub solo: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fx_rack: Option<crate::audio::FxRackConfig>,
+    pub fx_rack: Option<FxRackConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_rgb: Option<[u8; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bus_group: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub volume_automation: Vec<UExpressionPoint>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pan_automation: Vec<UExpressionPoint>,
+    #[serde(default, skip_serializing_if = "SharedVec::is_empty")]
+    pub volume_automation: SharedVec<UExpressionPoint>,
+    #[serde(default, skip_serializing_if = "SharedVec::is_empty")]
+    pub pan_automation: SharedVec<UExpressionPoint>,
 }
 
 impl Default for UTrack {
@@ -683,8 +694,8 @@ impl Default for UTrack {
             fx_rack: None,
             color_rgb: None,
             bus_group: None,
-            volume_automation: Vec::new(),
-            pan_automation: Vec::new(),
+            volume_automation: SharedVec::new(),
+            pan_automation: SharedVec::new(),
         }
     }
 }
@@ -739,10 +750,10 @@ pub struct UVoicePart {
     pub position_ms: f64,
     #[serde(default)]
     pub duration_ms: f64,
-    pub notes: Vec<UNote>,
+    pub notes: SharedVec<UNote>,
     /// Continuous or stepped UTAU voice color automation points along the phrase.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub timbre_curve: Vec<UTimbrePoint>,
+    #[serde(default, skip_serializing_if = "SharedVec::is_empty")]
+    pub timbre_curve: SharedVec<UTimbrePoint>,
 }
 
 impl UVoicePart {
@@ -752,8 +763,8 @@ impl UVoicePart {
             track_index,
             position_ms: 0.0,
             duration_ms: 0.0,
-            notes: Vec::new(),
-            timbre_curve: Vec::new(),
+            notes: SharedVec::new(),
+            timbre_curve: SharedVec::new(),
         }
     }
 
@@ -800,14 +811,18 @@ pub struct UWavePart {
 
 impl UWavePart {
     pub fn new(name: impl Into<String>, file_path: impl Into<String>, track_index: usize) -> Self {
-        let file_path_str = file_path.into();
-        let duration_ms = crate::audio::probe_audio_file(&file_path_str)
-            .map(|info| info.duration_ms)
-            .unwrap_or(0.0);
+        Self::with_duration(name, file_path, track_index, 0.0)
+    }
 
+    pub fn with_duration(
+        name: impl Into<String>,
+        file_path: impl Into<String>,
+        track_index: usize,
+        duration_ms: f64,
+    ) -> Self {
         Self {
             name: name.into(),
-            file_path: file_path_str,
+            file_path: file_path.into(),
             track_index,
             position_ms: 0.0,
             file_offset_ms: 0.0,
@@ -911,10 +926,10 @@ impl UProjectSection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UProject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub master_fx: Option<crate::audio::FxRackConfig>,
+    pub master_fx: Option<FxRackConfig>,
     /// Version of the native APS data contract. Missing in legacy projects.
     #[serde(default = "default_project_schema_version")]
     pub schema_version: u32,
@@ -929,7 +944,7 @@ pub struct UProject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voicebank_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phonemizer: Option<crate::phonemizer::PhonemizerMode>,
+    pub phonemizer: Option<PhonemizerMode>,
     /// Import policy for explicit aliases/phoneme overrides. Optional in the
     /// serialized format so older projects keep the preserve behavior.
     #[serde(default, skip_serializing_if = "is_default_imported_phoneme_policy")]
@@ -952,16 +967,48 @@ pub struct UProject {
     /// visible even when they are currently unavailable or incompatible.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<UProjectExtension>,
-    pub tracks: Vec<UTrack>,
-    pub parts: Vec<UVoicePart>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub wave_parts: Vec<UWavePart>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markers: Vec<UProjectMarker>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sections: Vec<UProjectSection>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub annotations: Vec<UPianoRollAnnotation>,
+    pub tracks: SharedVec<UTrack>,
+    pub parts: SharedVec<UVoicePart>,
+    #[serde(default, skip_serializing_if = "SharedVec::is_empty")]
+    pub wave_parts: SharedVec<UWavePart>,
+    #[serde(default, skip_serializing_if = "SharedVec::is_empty")]
+    pub markers: SharedVec<UProjectMarker>,
+    #[serde(default, skip_serializing_if = "SharedVec::is_empty")]
+    pub sections: SharedVec<UProjectSection>,
+    #[serde(default, skip_serializing_if = "SharedVec::is_empty")]
+    pub annotations: SharedVec<UPianoRollAnnotation>,
+    /// Lightweight monotonic revision identifier for fast change detection in
+    /// undo/redo history. Excluded from serialization and `PartialEq`.
+    #[serde(skip)]
+    pub revision: u64,
+}
+
+impl PartialEq for UProject {
+    fn eq(&self, other: &Self) -> bool {
+        self.master_fx == other.master_fx
+            && self.schema_version == other.schema_version
+            && self.name == other.name
+            && self.bpm == other.bpm
+            && self.time_signature_numerator == other.time_signature_numerator
+            && self.time_signature_denominator == other.time_signature_denominator
+            && self.voicebank == other.voicebank
+            && self.voicebank_path == other.voicebank_path
+            && self.phonemizer == other.phonemizer
+            && self.imported_phoneme_policy == other.imported_phoneme_policy
+            && self.resampler == other.resampler
+            && self.wavtool == other.wavtool
+            && self.flags == other.flags
+            && self.sample_rate == other.sample_rate
+            && self.render_threads == other.render_threads
+            && self.render_state == other.render_state
+            && self.extensions == other.extensions
+            && self.tracks == other.tracks
+            && self.parts == other.parts
+            && self.wave_parts == other.wave_parts
+            && self.markers == other.markers
+            && self.sections == other.sections
+            && self.annotations == other.annotations
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1080,17 +1127,60 @@ impl Default for UProject {
             render_threads: None,
             render_state: None,
             extensions: Vec::new(),
-            tracks: vec![UTrack::default()],
-            parts: vec![UVoicePart::new("Parte Vocal 1", 0)],
-            wave_parts: Vec::new(),
-            markers: Vec::new(),
-            sections: Vec::new(),
-            annotations: Vec::new(),
+            tracks: SharedVec::from(vec![UTrack::default()]),
+            parts: SharedVec::from(vec![UVoicePart::new("Parte Vocal 1", 0)]),
+            wave_parts: SharedVec::new(),
+            markers: SharedVec::new(),
+            sections: SharedVec::new(),
+            annotations: SharedVec::new(),
+            revision: allocate_project_revision(),
         }
     }
 }
 
 impl UProject {
+    /// Returns the lightweight monotonic revision counter for this project state.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Assigns a fresh monotonic revision ID to this project state and returns it.
+    pub fn bump_revision(&mut self) -> u64 {
+        self.revision = allocate_project_revision();
+        self.revision
+    }
+
+    /// Returns `true` when all heavy `Arc`-backed collections point to the exact
+    /// same allocations (O(1) pointer checks, zero element traversal).
+    pub fn shares_heavy_collections(&self, other: &Self) -> bool {
+        self.tracks.ptr_eq(&other.tracks)
+            && self.parts.ptr_eq(&other.parts)
+            && self.wave_parts.ptr_eq(&other.wave_parts)
+            && self.markers.ptr_eq(&other.markers)
+            && self.sections.ptr_eq(&other.sections)
+            && self.annotations.ptr_eq(&other.annotations)
+    }
+
+    /// Compares only the lightweight non-collection metadata fields of `UProject`.
+    pub fn scalar_metadata_eq(&self, other: &Self) -> bool {
+        self.master_fx == other.master_fx
+            && self.schema_version == other.schema_version
+            && self.name == other.name
+            && self.bpm == other.bpm
+            && self.time_signature_numerator == other.time_signature_numerator
+            && self.time_signature_denominator == other.time_signature_denominator
+            && self.voicebank == other.voicebank
+            && self.voicebank_path == other.voicebank_path
+            && self.phonemizer == other.phonemizer
+            && self.imported_phoneme_policy == other.imported_phoneme_policy
+            && self.resampler == other.resampler
+            && self.wavtool == other.wavtool
+            && self.flags == other.flags
+            && self.sample_rate == other.sample_rate
+            && self.render_threads == other.render_threads
+            && self.render_state == other.render_state
+            && self.extensions == other.extensions
+    }
     /// Drop imported phonetic decisions when the user explicitly requests a
     /// full recalculation. Musical timing, expressions and flags are kept.
     pub fn recalculate_imported_phonemes(&mut self) {
@@ -1466,8 +1556,8 @@ pub fn create_astro_boy_1980_project() -> UProject {
     let mut project = UProject {
         name: "Astro Boy (1980) - Tetsuwan Atom Theme".to_string(),
         bpm: 140.0,
-        tracks: vec![UTrack::default()],
-        parts: vec![UVoicePart::new("Astro Boy Opening Track", 0)],
+        tracks: SharedVec::from(vec![UTrack::default()]),
+        parts: SharedVec::from(vec![UVoicePart::new("Astro Boy Opening Track", 0)]),
         ..UProject::default()
     };
 
@@ -1503,7 +1593,7 @@ pub fn create_astro_boy_1980_project() -> UProject {
         let mut note = UNote::new(lyric, pitch, pos_ms, dur_ms);
 
         if lyric == "a" || lyric == "mu" || lyric == "ko" {
-            note.pitch_bend.points = vec![
+            note.pitch_bend.points = SharedVec::from(vec![
                 UPitchBendPoint {
                     time_offset_ms: -40.0,
                     pitch_offset_cents: 0.0,
@@ -1524,13 +1614,13 @@ pub fn create_astro_boy_1980_project() -> UProject {
                     pitch_offset_cents: 0.0,
                     shape: "s".to_string(),
                 },
-            ];
+            ]);
         }
 
         notes.push(note);
     }
 
-    project.parts[0].notes = notes;
+    project.parts[0].notes = SharedVec::from(notes);
     project
 }
 
@@ -1561,15 +1651,15 @@ mod project_tests {
         let mut project = UProject {
             name: "Broken".to_string(),
             bpm: f64::NAN,
-            tracks: Vec::new(),
-            parts: vec![UVoicePart {
+            tracks: SharedVec::new(),
+            parts: SharedVec::from(vec![UVoicePart {
                 name: "Part".to_string(),
                 track_index: 2,
                 position_ms: -50.0,
                 duration_ms: 0.0,
-                notes: vec![UNote::new("ka", "C4", -10.0, -20.0)],
-                timbre_curve: Vec::new(),
-            }],
+                notes: SharedVec::from(vec![UNote::new("ka", "C4", -10.0, -20.0)]),
+                timbre_curve: SharedVec::new(),
+            }]),
             ..UProject::default()
         };
         project.normalize();
@@ -1596,11 +1686,11 @@ mod project_tests {
             }),
             pitch_bend: Some(UPitchBend {
                 portamento_length_ms: f64::INFINITY,
-                points: vec![UPitchBendPoint {
+                points: SharedVec::from(vec![UPitchBendPoint {
                     time_offset_ms: f64::NAN,
                     pitch_offset_cents: 0.0,
                     shape: String::new(),
-                }],
+                }]),
                 ..Default::default()
             }),
             consonant_timing_offset_ms: Some(f64::INFINITY),
@@ -1702,7 +1792,7 @@ mod project_tests {
     #[test]
     fn markers_normalize_sort_and_follow_tempo_changes() {
         let mut project = UProject::default();
-        project.markers = vec![
+        project.markers = SharedVec::from(vec![
             UProjectMarker {
                 name: "  Chorus  ".to_string(),
                 position_ms: 2_000.0,
@@ -1713,7 +1803,7 @@ mod project_tests {
                 position_ms: f64::NAN,
                 color: Some("not-a-color".to_string()),
             },
-        ];
+        ]);
         project.normalize();
         assert_eq!(project.markers[0].name, "Marcador 2");
         assert_eq!(project.markers[0].position_ms, 0.0);
@@ -1728,7 +1818,7 @@ mod project_tests {
     #[test]
     fn sections_normalize_and_follow_tempo_changes() {
         let mut project = UProject::default();
-        project.sections = vec![
+        project.sections = SharedVec::from(vec![
             UProjectSection::new("  Chorus  ", 2_000.0, 1_000.0),
             UProjectSection {
                 name: " ".to_string(),
@@ -1736,7 +1826,7 @@ mod project_tests {
                 end_ms: f64::NAN,
                 color: Some("bad".to_string()),
             },
-        ];
+        ]);
         project.normalize();
         assert_eq!(project.sections[0].name, "Seção 2");
         assert_eq!(project.sections[0].start_ms, 0.0);
@@ -1754,11 +1844,11 @@ mod project_tests {
     #[test]
     fn hand_drawn_pitch_after_onset_keeps_automatic_portamento() {
         let bend = UPitchBend {
-            points: vec![UPitchBendPoint {
+            points: SharedVec::from(vec![UPitchBendPoint {
                 time_offset_ms: 30.0,
                 pitch_offset_cents: 25.0,
                 shape: "l".to_string(),
-            }],
+            }]),
             ..UPitchBend::default()
         };
 
@@ -1880,7 +1970,7 @@ mod project_tests {
         track.bus_group = Some("  Lead  ".to_string());
         track.volume_db = -2.0;
         track.pan = 0.0;
-        track.volume_automation = vec![
+        track.volume_automation = SharedVec::from(vec![
             UExpressionPoint {
                 time_offset_ms: 1_000.0,
                 value: -6.0,
@@ -1889,8 +1979,8 @@ mod project_tests {
                 time_offset_ms: 0.0,
                 value: 0.0,
             },
-        ];
-        track.pan_automation = vec![
+        ]);
+        track.pan_automation = SharedVec::from(vec![
             UExpressionPoint {
                 time_offset_ms: 0.0,
                 value: -0.5,
@@ -1899,7 +1989,7 @@ mod project_tests {
                 time_offset_ms: 1_000.0,
                 value: 0.5,
             },
-        ];
+        ]);
         project.normalize();
 
         let track = &project.tracks[0];
@@ -1908,5 +1998,41 @@ mod project_tests {
         assert!((track.pan_at_ms(500.0) - 0.0).abs() < 1e-6);
         assert!((track.pan_at_ms(0.0) - (-0.5)).abs() < 1e-6);
         assert!((track.pan_at_ms(1_000.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn uproject_structural_sharing_and_revision_serde_compatibility() {
+        let mut base = UProject::default();
+        base.tracks.push(UTrack {
+            name: "Harmony".into(),
+            ..UTrack::default()
+        });
+        base.parts.push(UVoicePart::new("Harmony Part", 1));
+        base.parts[0].notes.push(UNote::new("ka", "C4", 0.0, 480.0));
+        base.parts[1].notes.push(UNote::new("ma", "E4", 0.0, 480.0));
+
+        let mut edited = base.clone();
+        assert!(base.shares_heavy_collections(&edited));
+        assert_eq!(base.revision(), edited.revision());
+
+        // Mutate only part 0's notes: tracks and part 1's notes must remain shared.
+        edited.parts[0]
+            .notes
+            .push(UNote::new("fe", "G4", 480.0, 480.0));
+        let rev_after = edited.bump_revision();
+        assert!(rev_after > base.revision());
+        assert!(base.tracks.ptr_eq(&edited.tracks));
+        assert!(!base.parts.ptr_eq(&edited.parts));
+        assert!(!base.parts[0].notes.ptr_eq(&edited.parts[0].notes));
+        assert!(base.parts[1].notes.ptr_eq(&edited.parts[1].notes));
+        assert!(base.parts[1]
+            .timbre_curve
+            .ptr_eq(&edited.parts[1].timbre_curve));
+
+        // Revision is excluded from serde and PartialEq.
+        let json = serde_json::to_string(&edited).expect("serialize UProject");
+        assert!(!json.contains("\"revision\""));
+        let decoded: UProject = serde_json::from_str(&json).expect("deserialize UProject");
+        assert_eq!(decoded, edited);
     }
 }

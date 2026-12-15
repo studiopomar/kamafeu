@@ -418,11 +418,13 @@ impl KamafeuStudioApp {
                         pan: 0.0,
                         ..Default::default()
                     },
-                ];
+                ]
+                .into();
                 p.parts = vec![
                     crate::project::model::UVoicePart::new("Lead Part", 0),
                     crate::project::model::UVoicePart::new("Guide Part", 1),
-                ];
+                ]
+                .into();
                 self.piano_roll_state.active_scale =
                     crate::gui::piano_roll::state::MusicalScale::Major;
                 self.piano_roll_state.scale_root_key = 0;
@@ -445,11 +447,13 @@ impl KamafeuStudioApp {
                         pan: -0.2,
                         ..Default::default()
                     },
-                ];
+                ]
+                .into();
                 p.parts = vec![
                     crate::project::model::UVoicePart::new("Lead Part", 0),
                     crate::project::model::UVoicePart::new("Harm Part", 1),
-                ];
+                ]
+                .into();
                 self.piano_roll_state.active_scale =
                     crate::gui::piano_roll::state::MusicalScale::NaturalMinor;
                 self.piano_roll_state.scale_root_key = 9;
@@ -479,12 +483,14 @@ impl KamafeuStudioApp {
                         pan: 0.6,
                         ..Default::default()
                     },
-                ];
+                ]
+                .into();
                 p.parts = vec![
                     crate::project::model::UVoicePart::new("Lead Part", 0),
                     crate::project::model::UVoicePart::new("Back L Part", 1),
                     crate::project::model::UVoicePart::new("Back R Part", 2),
-                ];
+                ]
+                .into();
                 self.piano_roll_state.active_scale =
                     crate::gui::piano_roll::state::MusicalScale::NaturalMinor;
                 self.piano_roll_state.scale_root_key = 4;
@@ -517,19 +523,21 @@ impl KamafeuStudioApp {
                         pan: 0.4,
                         ..Default::default()
                     },
-                ];
+                ]
+                .into();
                 p.parts = vec![
                     crate::project::model::UVoicePart::new("Soprano Part", 0),
                     crate::project::model::UVoicePart::new("Alto Part", 1),
                     crate::project::model::UVoicePart::new("Tenor Part", 2),
                     crate::project::model::UVoicePart::new("Bass Part", 3),
-                ];
+                ]
+                .into();
             }
             _ => {
                 p.name = "Novo Projeto".to_string();
                 p.bpm = 120.0;
-                p.tracks = vec![crate::project::model::UTrack::default()];
-                p.parts = vec![crate::project::model::UVoicePart::new("Part 1", 0)];
+                p.tracks = vec![crate::project::model::UTrack::default()].into();
+                p.parts = vec![crate::project::model::UVoicePart::new("Part 1", 0)].into();
             }
         }
         self.project = p;

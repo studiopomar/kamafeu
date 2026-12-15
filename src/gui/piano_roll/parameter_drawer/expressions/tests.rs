@@ -15,9 +15,11 @@ fn frame(
         },
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
+                let mut notes =
+                    crate::project::SharedVec::from(vec![UNote::new("ka", "C4", 1000.0, 1000.0)]);
                 draw(
                     ui,
-                    &mut [UNote::new("ka", "C4", 1000.0, 1000.0)],
+                    &mut notes,
                     None,
                     state,
                     65.0,
@@ -86,9 +88,10 @@ fn frame_with_note(
         },
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
+                let mut notes = crate::project::SharedVec::from(vec![note.clone()]);
                 draw(
                     ui,
-                    std::slice::from_mut(note),
+                    &mut notes,
                     None,
                     state,
                     65.0,
@@ -104,6 +107,7 @@ fn frame_with_note(
                     "",
                     &mut || {},
                 );
+                *note = notes[0].clone();
             });
         },
     )
@@ -253,9 +257,12 @@ fn tainah_resampler_exposes_acoustic_flag_tabs() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut notes = crate::project::SharedVec::from(vec![UNote::new(
+                        "ka", "C4", 1000.0, 1000.0,
+                    )]);
                     draw(
                         ui,
-                        &mut [UNote::new("ka", "C4", 1000.0, 1000.0)],
+                        &mut notes,
                         None,
                         state,
                         65.0,

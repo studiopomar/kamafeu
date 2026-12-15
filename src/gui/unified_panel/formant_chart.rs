@@ -1,4 +1,15 @@
+#[cfg(not(target_arch = "wasm32"))]
 use crate::drivers::tainah_ffi::{self, FormantAnalysis};
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone)]
+pub struct FormantAnalysis {
+    pub f0_hz: f64,
+    pub f1_hz: f64,
+    pub f2_hz: f64,
+    pub f3_hz: f64,
+    pub envelope_max_hz: f64,
+    pub envelope_db: Vec<f64>,
+}
 use crate::gui::theme::ThemeConfig;
 use crate::oto::Voicebank;
 use eframe::egui::{
@@ -412,6 +423,7 @@ fn request_or_get_analysis(
         let result = (|| -> Result<CachedVowelAnalysis, String> {
             let (samples, sample_rate) =
                 crate::renderer::TrackRenderer::load_wav_samples(&wav_path)?;
+            #[cfg(not(target_arch = "wasm32"))]
             let analysis = tainah_ffi::analyze_formants(
                 &samples,
                 sample_rate,
@@ -419,6 +431,14 @@ fn request_or_get_analysis(
                 consonant_ms,
                 cutoff_ms,
             )?;
+            #[cfg(target_arch = "wasm32")]
+            let analysis: FormantAnalysis = {
+                let _ = (sample_rate, offset_ms, consonant_ms, cutoff_ms);
+                return Err(
+                    "Análise nativa de formantes (Tainah) não está disponível em WebAssembly."
+                        .to_string(),
+                );
+            };
             let start_ms = (offset_ms.max(0.0) + consonant_ms.max(0.0) + 25.0).max(0.0);
             let start_idx = ((start_ms * sample_rate as f64 / 1000.0) as usize)
                 .min(samples.len().saturating_sub(1));

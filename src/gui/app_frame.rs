@@ -1,65 +1,138 @@
 use crate::gui::KamafeuStudioApp;
 use eframe::egui;
+use std::sync::OnceLock;
 use web_time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AppliedStyleKey {
+    touch_first: bool,
+    animation_time_bits: u32,
+}
+
+impl AppliedStyleKey {
+    pub(crate) fn new(touch_first: bool, animation_time: f32) -> Self {
+        Self {
+            touch_first,
+            animation_time_bits: animation_time.to_bits(),
+        }
+    }
+}
+
+fn parse_ui_input_log_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
+fn ui_input_logging_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    let flag = *ENABLED.get_or_init(|| {
+        parse_ui_input_log_flag(std::env::var("KAMAFEU_LOG_UI_INPUT").ok().as_deref())
+    });
+    flag && crate::terminal_log::is_verbose()
+}
+
+fn apply_frame_style(ctx: &egui::Context, touch_first: bool, animation_time: f32) {
+    ctx.style_mut(|style| {
+        // Give hover/focus states a short, quiet interpolation instead of
+        // switching abruptly between high-contrast surfaces.
+        style.animation_time = animation_time;
+        if touch_first {
+            style.spacing.item_spacing = egui::vec2(7.0, 6.0);
+            style.spacing.button_padding = egui::vec2(10.0, 7.0);
+            style.spacing.interact_size = egui::vec2(44.0, 44.0);
+            style.spacing.menu_margin = egui::Margin::same(7.0);
+        } else {
+            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+            style.spacing.button_padding = egui::vec2(7.0, 4.0);
+            style.spacing.interact_size = egui::vec2(24.0, 24.0);
+            style.spacing.menu_margin = egui::Margin::same(3.0);
+        }
+
+        // Escala tipográfica deliberada: o editor pode ser denso, mas
+        // seus níveis de informação precisam ser imediatamente distintos.
+        let body_size = 13.0;
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(body_size));
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::proportional(if touch_first { 13.0 } else { 12.0 }),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::proportional(if touch_first { 11.5 } else { 11.0 }),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::proportional(if touch_first { 17.0 } else { 16.0 }),
+        );
+    });
+}
 
 impl eframe::App for KamafeuStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let (primary_pressed, secondary_pressed, middle_pressed, pointer_pos, modifiers) = ctx
-            .input(|input| {
-                (
-                    input.pointer.primary_pressed(),
-                    input.pointer.secondary_pressed(),
-                    input.pointer.button_pressed(egui::PointerButton::Middle),
-                    input.pointer.latest_pos(),
-                    input.modifiers,
-                )
-            });
-        if primary_pressed || secondary_pressed || middle_pressed {
-            crate::terminal_log::debug(
-                "UI",
-                format!(
-                    "pointer={} position={:?} modifiers=shift:{} ctrl:{} alt:{} command:{}",
-                    if primary_pressed {
-                        "primary"
-                    } else if secondary_pressed {
-                        "secondary"
-                    } else {
-                        "middle"
-                    },
-                    pointer_pos,
-                    modifiers.shift,
-                    modifiers.ctrl,
-                    modifiers.alt,
-                    modifiers.command,
-                ),
-            );
-        }
-
-        let key_events: Vec<String> = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        physical_key,
-                        pressed,
-                        repeat,
-                        modifiers,
-                    } => Some(format!(
-                        "key={key:?} physical={physical_key:?} pressed={pressed} repeat={repeat} modifiers=shift:{} ctrl:{} alt:{} command:{}",
+        if ui_input_logging_enabled() {
+            let (primary_pressed, secondary_pressed, middle_pressed, pointer_pos, modifiers) = ctx
+                .input(|input| {
+                    (
+                        input.pointer.primary_pressed(),
+                        input.pointer.secondary_pressed(),
+                        input.pointer.button_pressed(egui::PointerButton::Middle),
+                        input.pointer.latest_pos(),
+                        input.modifiers,
+                    )
+                });
+            if primary_pressed || secondary_pressed || middle_pressed {
+                crate::terminal_log::debug(
+                    "UI",
+                    format!(
+                        "pointer={} position={:?} modifiers=shift:{} ctrl:{} alt:{} command:{}",
+                        if primary_pressed {
+                            "primary"
+                        } else if secondary_pressed {
+                            "secondary"
+                        } else {
+                            "middle"
+                        },
+                        pointer_pos,
                         modifiers.shift,
                         modifiers.ctrl,
                         modifiers.alt,
                         modifiers.command,
-                    )),
-                    egui::Event::Text(text) => Some(format!("text={text:?}")),
-                    _ => None,
-                })
-                .collect()
-        });
-        for event in key_events {
-            crate::terminal_log::debug("UI", format!("keyboard {event}"));
+                    ),
+                );
+            }
+
+            let key_events: Vec<String> = ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            physical_key,
+                            pressed,
+                            repeat,
+                            modifiers,
+                        } => Some(format!(
+                            "key={key:?} physical={physical_key:?} pressed={pressed} repeat={repeat} modifiers=shift:{} ctrl:{} alt:{} command:{}",
+                            modifiers.shift,
+                            modifiers.ctrl,
+                            modifiers.alt,
+                            modifiers.command,
+                        )),
+                        egui::Event::Text(text) => Some(format!("text={text:?}")),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for event in key_events {
+                crate::terminal_log::debug("UI", format!("keyboard {event}"));
+            }
         }
 
         if ctx.input(|input| input.viewport().close_requested()) {
@@ -109,50 +182,21 @@ impl eframe::App for KamafeuStudioApp {
         // Desktop remains compact at every window size. Touch-sized spacing is
         // reserved for Android and narrow browser layouts.
         let touch_first = super::touch_first_layout(ctx);
-        ctx.style_mut(|style| {
-            // Give hover/focus states a short, quiet interpolation instead of
-            // switching abruptly between high-contrast surfaces.
-            style.animation_time = if animation_policy.enabled && !animation_policy.reduce_motion {
-                let base = if animation_policy.allows_motion() {
-                    0.16
-                } else {
-                    0.08
-                };
-                base / animation_policy.normalized_speed()
+        let animation_time = if animation_policy.enabled && !animation_policy.reduce_motion {
+            let base = if animation_policy.allows_motion() {
+                0.16
             } else {
-                0.0
+                0.08
             };
-            if touch_first {
-                style.spacing.item_spacing = egui::vec2(7.0, 6.0);
-                style.spacing.button_padding = egui::vec2(10.0, 7.0);
-                style.spacing.interact_size = egui::vec2(44.0, 44.0);
-                style.spacing.menu_margin = egui::Margin::same(7.0);
-            } else {
-                style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-                style.spacing.button_padding = egui::vec2(7.0, 4.0);
-                style.spacing.interact_size = egui::vec2(24.0, 24.0);
-                style.spacing.menu_margin = egui::Margin::same(3.0);
-            }
-
-            // Escala tipográfica deliberada: o editor pode ser denso, mas
-            // seus níveis de informação precisam ser imediatamente distintos.
-            let body_size = 13.0;
-            style
-                .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(body_size));
-            style.text_styles.insert(
-                egui::TextStyle::Button,
-                egui::FontId::proportional(if touch_first { 13.0 } else { 12.0 }),
-            );
-            style.text_styles.insert(
-                egui::TextStyle::Small,
-                egui::FontId::proportional(if touch_first { 11.5 } else { 11.0 }),
-            );
-            style.text_styles.insert(
-                egui::TextStyle::Heading,
-                egui::FontId::proportional(if touch_first { 17.0 } else { 16.0 }),
-            );
-        });
+            base / animation_policy.normalized_speed()
+        } else {
+            0.0
+        };
+        let style_key = AppliedStyleKey::new(touch_first, animation_time);
+        if self.last_applied_style != Some(style_key) {
+            apply_frame_style(ctx, touch_first, animation_time);
+            self.last_applied_style = Some(style_key);
+        }
 
         let project_name = if let Some(ref path) = self.current_project_path {
             path.file_name()
@@ -371,5 +415,32 @@ impl KamafeuStudioApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_input_log_flag_is_disabled_by_default_and_opt_in() {
+        assert!(!parse_ui_input_log_flag(None));
+        assert!(!parse_ui_input_log_flag(Some("")));
+        assert!(!parse_ui_input_log_flag(Some("0")));
+        assert!(!parse_ui_input_log_flag(Some("false")));
+        assert!(parse_ui_input_log_flag(Some("1")));
+        assert!(parse_ui_input_log_flag(Some("true")));
+        assert!(parse_ui_input_log_flag(Some("ON")));
+    }
+
+    #[test]
+    fn applied_style_key_tracks_layout_and_animation_time_changes() {
+        let a = AppliedStyleKey::new(false, 0.16);
+        let b = AppliedStyleKey::new(false, 0.16);
+        let c = AppliedStyleKey::new(true, 0.16);
+        let d = AppliedStyleKey::new(false, 0.0);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(a, d);
     }
 }

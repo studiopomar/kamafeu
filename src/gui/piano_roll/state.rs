@@ -1,6 +1,34 @@
 use crate::gui::types::{AutoScrollMode, EditTool, GridSnapOption, PitchSubTool};
 use crate::project::model::{UNote, UPitchBendPoint};
 
+/// Typed command emitted by piano roll subviews (context menu, note properties,
+/// annotation toolbar) and dispatched in FIFO order at a single point by the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorCommand {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    OpenBatchLyrics,
+    QuantizeSnap,
+    QuantizeDurations,
+    FixOverlaps,
+    Legato,
+    CleanPitchSuffixes,
+    RephonemizeAll,
+    RephonemizeNotes(Vec<usize>),
+    Humanize,
+    InvertRetrograde,
+    InvertIntervals,
+    SelectOverlapping,
+    SelectOutOfScale,
+    AutoPitchAll,
+    OpenAutoPitchWindow,
+    ExportSelectionAudio,
+    ClearSelectedRenderCache,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PitchVibratoGesture {
     pub note_index: usize,
@@ -422,28 +450,7 @@ pub struct PianoRollState {
     pub show_phoneme_ruler: bool,
     pub show_inspector: bool,
     pub selected_parameter: ParameterTab,
-    pub request_undo: bool,
-    pub request_redo: bool,
-    pub request_cut: bool,
-    pub request_copy: bool,
-    pub request_paste: bool,
-    pub request_batch_lyrics: bool,
-    pub request_quantize_snap: bool,
-    pub request_quantize_durations: bool,
-    pub request_fix_overlaps: bool,
-    pub request_legato: bool,
-    pub request_clean_pitch_suffixes: bool,
-    pub request_rephonemize: bool,
-    pub request_rephonemize_note_indices: Option<Vec<usize>>,
-    pub request_humanize: bool,
-    pub request_invert_retrograde: bool,
-    pub request_invert_intervals: bool,
-    pub request_select_overlapping: bool,
-    pub request_select_out_of_scale: bool,
-    pub request_autopitch_all: bool,
-    pub request_autopitch_window: bool,
-    pub request_export_selection_audio: bool,
-    pub request_clear_selected_render_cache: bool,
+    pub pending_commands: Vec<EditorCommand>,
     pub horizontal_scroll_offset: f32,
     pub vertical_scroll_offset: f32,
     /// Arrangement is a separate viewport: playback follow in the piano roll
@@ -907,28 +914,7 @@ impl Default for PianoRollState {
             show_phoneme_ruler: false,
             show_inspector: false,
             selected_parameter: ParameterTab::Dynamics,
-            request_undo: false,
-            request_redo: false,
-            request_cut: false,
-            request_copy: false,
-            request_paste: false,
-            request_batch_lyrics: false,
-            request_quantize_snap: false,
-            request_quantize_durations: false,
-            request_fix_overlaps: false,
-            request_legato: false,
-            request_clean_pitch_suffixes: false,
-            request_rephonemize: false,
-            request_rephonemize_note_indices: None,
-            request_humanize: false,
-            request_invert_retrograde: false,
-            request_invert_intervals: false,
-            request_select_overlapping: false,
-            request_select_out_of_scale: false,
-            request_autopitch_all: false,
-            request_autopitch_window: false,
-            request_export_selection_audio: false,
-            request_clear_selected_render_cache: false,
+            pending_commands: Vec::new(),
             horizontal_scroll_offset: 0.0,
             vertical_scroll_offset: 0.0,
             arrangement_horizontal_scroll_offset: 0.0,
@@ -979,6 +965,16 @@ impl Default for PianoRollState {
             is_dragging_in_drawer: false,
             auto_cut: true,
         }
+    }
+}
+
+impl PianoRollState {
+    pub fn push_command(&mut self, command: EditorCommand) {
+        self.pending_commands.push(command);
+    }
+
+    pub fn drain_commands(&mut self) -> Vec<EditorCommand> {
+        std::mem::take(&mut self.pending_commands)
     }
 }
 
@@ -1250,7 +1246,8 @@ mod tests {
                 pitch_offset_cents: 0.0,
                 shape: "io".to_string(),
             },
-        ];
+        ]
+        .into();
 
         let index = insert_pitch_point(&mut note, 120.0, 275.0);
 

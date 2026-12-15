@@ -139,6 +139,7 @@ pub fn library_path() -> Option<PathBuf> {
 type RenderFn = unsafe extern "C" fn(*const Options, *mut Pcm, *mut Error) -> i32;
 type FreeFn = unsafe extern "C" fn(*mut Pcm);
 type AnalyzeFn = unsafe extern "C" fn(*const Options, *mut FormantAnalysisRaw, *mut Error) -> i32;
+type CacheClearFn = unsafe extern "C" fn();
 
 struct CachedFingerprint {
     path: PathBuf,
@@ -155,6 +156,7 @@ struct LoadedTainah {
     render_fn: RenderFn,
     free_fn: FreeFn,
     analyze_fn: Option<AnalyzeFn>,
+    cache_clear_fn: Option<CacheClearFn>,
 }
 
 static FINGERPRINT_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<CachedFingerprint>>> =
@@ -236,7 +238,7 @@ fn load_or_get_library(path: &std::path::Path) -> Result<std::sync::Arc<LoadedTa
     }
     let library = unsafe { libloading::Library::new(path) }
         .map_err(|error| format!("cannot load {}: {error}", path.display()))?;
-    let (render_fn, free_fn, analyze_fn) = unsafe {
+    let (render_fn, free_fn, analyze_fn, cache_clear_fn) = unsafe {
         let version: libloading::Symbol<unsafe extern "C" fn() -> u32> = library
             .get(b"lt_abi_version\0")
             .map_err(|e| e.to_string())?;
@@ -254,7 +256,11 @@ fn load_or_get_library(path: &std::path::Path) -> Result<std::sync::Arc<LoadedTa
             .get::<AnalyzeFn>(b"lt_analyze_formants\0")
             .ok()
             .map(|sym| *sym);
-        (*render, *free, analyze)
+        let cache_clear: Option<CacheClearFn> = library
+            .get::<CacheClearFn>(b"lt_cache_clear_memory\0")
+            .ok()
+            .map(|sym| *sym);
+        (*render, *free, analyze, cache_clear)
     };
     let loaded = std::sync::Arc::new(LoadedTainah {
         path: path.to_path_buf(),
@@ -264,9 +270,28 @@ fn load_or_get_library(path: &std::path::Path) -> Result<std::sync::Arc<LoadedTa
         render_fn,
         free_fn,
         analyze_fn,
+        cache_clear_fn,
     });
     *guard = Some(std::sync::Arc::clone(&loaded));
     Ok(loaded)
+}
+
+/// Clears Tainah's in-memory WORLD analysis cache if the native library is
+/// currently loaded. No-op when Tainah has not been loaded yet.
+pub fn clear_memory_cache() {
+    let loaded = {
+        let guard = LIBRARY_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().map(std::sync::Arc::clone)
+    };
+    if let Some(loaded) = loaded {
+        if let Some(clear_fn) = loaded.cache_clear_fn {
+            // SAFETY: `loaded` keeps `_library` alive across the FFI call and
+            // `lt_cache_clear_memory` is thread-safe (protected by `cache_mutex`).
+            unsafe { clear_fn() };
+        }
+    }
 }
 
 fn world_detector_method(configured: &str) -> Result<u32, String> {
@@ -618,5 +643,63 @@ mod tests {
     #[test]
     fn options_struct_size_matches_tainah_abi_v2() {
         assert_eq!(std::mem::size_of::<super::Options>(), 344);
+    }
+
+    #[test]
+    fn clear_memory_cache_is_safe_before_and_after_parallel_render() {
+        // Must be a safe no-op even if the library is not loaded yet.
+        super::clear_memory_cache();
+
+        let Some(path) = super::library_path() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let sample: Vec<f32> = (0..22_050)
+            .map(|i| {
+                let phase = 2.0 * std::f64::consts::PI * 220.0 * i as f64 / 44_100.0;
+                (0.15 * phase.sin() + 0.05 * (2.0 * phase).sin()) as f32
+            })
+            .collect();
+        let args = super::ResamplerArgs {
+            input_wav: std::path::PathBuf::new(),
+            output_wav: std::path::PathBuf::new(),
+            pitch_name: "A3".to_string(),
+            pitch_freq: 220.0,
+            velocity: 100.0,
+            flags: String::new(),
+            offset_ms: 0.0,
+            duration_ms: 300.0,
+            source_consonant_ms: 50.0,
+            consonant_ms: 50.0,
+            cutoff_ms: 0.0,
+            volume: 100.0,
+            modulation: 0.0,
+            normalization: None,
+            tempo: 120.0,
+            pitch_bend_str: String::new(),
+            pitch_points: Vec::new(),
+            loop_start_ms: None,
+            loop_end_ms: None,
+            tail_start_ms: None,
+            vowel_formant: None,
+        };
+
+        let baseline = super::render(&sample, 44_100, &args, None).expect("tainah baseline render");
+        super::clear_memory_cache();
+
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let s = sample.clone();
+                let a = args.clone();
+                std::thread::spawn(move || super::render(&s, 44_100, &a, None).unwrap())
+            })
+            .collect();
+        for handle in handles {
+            let rendered = handle.join().unwrap();
+            assert_eq!(rendered, baseline);
+        }
+        super::clear_memory_cache();
     }
 }

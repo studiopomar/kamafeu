@@ -53,8 +53,8 @@ mod tests;
 
 pub(super) fn draw(
     ui: &mut egui::Ui,
-    notes: &mut [UNote],
-    timbre_curve: Option<&mut Vec<crate::project::model::UTimbrePoint>>,
+    notes: &mut crate::project::SharedVec<UNote>,
+    timbre_curve: Option<&mut crate::project::SharedVec<crate::project::model::UTimbrePoint>>,
     state: &mut PianoRollState,
     keyboard_width: f32,
     timeline_scroll_x: f32,
@@ -1541,7 +1541,7 @@ fn draw_envelope_editor(
     ui: &mut egui::Ui,
     graph_rect: Rect,
     response: &egui::Response,
-    notes: &mut [UNote],
+    notes: &mut crate::project::SharedVec<UNote>,
     state: &mut PianoRollState,
     timeline_origin_x: f32,
     theme: &ThemeConfig,

@@ -164,7 +164,7 @@ impl ProjectFormatAdapter for BuiltInFormat {
                 }
                 let notes = serde_json::from_str::<Vec<UNote>>(&content)?;
                 let mut project = UProject::default();
-                project.parts[0].notes = notes;
+                project.parts[0].notes = notes.into();
                 Ok(project)
             }
         }

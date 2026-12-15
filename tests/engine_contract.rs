@@ -145,7 +145,7 @@ impl ResamplerDriver for FailingResampler {
 fn failed_phone_invalidates_the_project_instead_of_substituting_raw_audio() {
     let (_dir, vb) = bank(&["a"]);
     let mut project = UProject::default();
-    project.parts[0].notes = vec![UNote::new("a", "C4", 100.0, 500.0)];
+    project.parts[0].notes = vec![UNote::new("a", "C4", 100.0, 500.0)].into();
     let rendered = ProjectRenderer::render_project_with_drivers(
         &project,
         &vb,
@@ -170,7 +170,7 @@ fn space_separated_oto_alias_is_discovered_and_rendered_audibly() {
     assert_eq!(entry.alias, "k a");
 
     let mut project = UProject::default();
-    project.parts[0].notes = vec![UNote::new("k a", "C4", 0.0, 500.0)];
+    project.parts[0].notes = vec![UNote::new("k a", "C4", 0.0, 500.0)].into();
     let rendered = ProjectRenderer::render_project_with_drivers(
         &project,
         &vb,

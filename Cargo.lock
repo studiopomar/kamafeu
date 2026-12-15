@@ -2284,6 +2284,8 @@ dependencies = [
  "hound",
  "image",
  "js-sys",
+ "kamafeu-formats",
+ "kamafeu-model",
  "libloading",
  "log",
  "midly",
@@ -2314,6 +2316,46 @@ dependencies = [
  "winit",
  "yaml_serde",
  "zip",
+]
+
+[[package]]
+name = "kamafeu-cdylib"
+version = "4.0.0"
+dependencies = [
+ "android-activity",
+ "console_error_panic_hook",
+ "console_log",
+ "eframe",
+ "js-sys",
+ "kamafeu",
+ "log",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "winit",
+]
+
+[[package]]
+name = "kamafeu-formats"
+version = "4.0.0"
+dependencies = [
+ "encoding_rs",
+ "kamafeu-model",
+ "midly",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "yaml_serde",
+]
+
+[[package]]
+name = "kamafeu-model"
+version = "4.0.0"
+dependencies = [
+ "andromeda-wavtool",
+ "galapagos-wavtool",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

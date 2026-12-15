@@ -1,6 +1,6 @@
-use crate::dsp::pitch::midi_to_note_name;
-use crate::dsp::pitch_bend::PitchBendSolver;
-use crate::project::model::{UNote, UPitchBend, UPitchBendPoint, UProject, UTrack, UVoicePart};
+use kamafeu_model::midi_to_note_name;
+use kamafeu_model::PitchBendSolver;
+use kamafeu_model::{SharedVec, UNote, UPitchBend, UPitchBendPoint, UProject, UTrack, UVoicePart};
 use std::fs;
 use std::path::Path;
 
@@ -165,7 +165,7 @@ impl VsqxFormat {
                                 .unwrap_or(80.0)
                                 .max(1.0);
                             u_note.pitch_bend = UPitchBend {
-                                points: simplified,
+                                points: simplified.into(),
                                 snap_first: false,
                                 portamento_start_ms,
                                 portamento_length_ms,
@@ -203,8 +203,8 @@ impl VsqxFormat {
                     track_index: track_idx,
                     position_ms: 0.0,
                     duration_ms: 0.0,
-                    notes,
-                    timbre_curve: Vec::new(),
+                    notes: notes.into(),
+                    timbre_curve: SharedVec::new(),
                 });
             }
         }
@@ -216,14 +216,14 @@ impl VsqxFormat {
             voicebank_path: None,
             phonemizer: None,
             tracks: if tracks.is_empty() {
-                vec![UTrack::default()]
+                SharedVec::from(vec![UTrack::default()])
             } else {
-                tracks
+                tracks.into()
             },
             parts: if parts.is_empty() {
-                vec![UVoicePart::new("Part 1", 0)]
+                SharedVec::from(vec![UVoicePart::new("Part 1", 0)])
             } else {
-                parts
+                parts.into()
             },
             ..UProject::default()
         };
@@ -413,7 +413,7 @@ impl VsqxFormat {
         }
 
         xml.push_str("</vsq4>\n");
-        fs::write(path, xml)?;
+        super::write_atomic(path, xml)?;
         Ok(())
     }
 }
@@ -512,7 +512,7 @@ mod tests {
     fn test_vsqx_pitchbend_roundtrip() {
         let mut project = UProject::default();
         let mut note = UNote::new("a", "C4", 0.0, 1000.0);
-        note.pitch_bend.points = vec![
+        note.pitch_bend.points = SharedVec::from(vec![
             UPitchBendPoint {
                 time_offset_ms: -40.0,
                 pitch_offset_cents: 0.0,
@@ -528,7 +528,7 @@ mod tests {
                 pitch_offset_cents: 0.0,
                 shape: "s".to_string(),
             },
-        ];
+        ]);
         project.parts[0].notes.push(note);
 
         let dir = tempfile::tempdir().unwrap();

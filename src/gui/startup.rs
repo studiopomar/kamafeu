@@ -371,8 +371,20 @@ impl KamafeuStudioApp {
             },
             selected_resampler,
             selected_wavtool,
-            custom_resampler_path: config.dsp.custom_resampler_path.clone(),
-            custom_wavtool_path: config.dsp.custom_wavtool_path.clone(),
+            custom_resampler_path: {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(ref path) = config.dsp.custom_resampler_path {
+                    crate::drivers::process::prewarm_wine_if_needed(path);
+                }
+                config.dsp.custom_resampler_path.clone()
+            },
+            custom_wavtool_path: {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(ref path) = config.dsp.custom_wavtool_path {
+                    crate::drivers::process::prewarm_wine_if_needed(path);
+                }
+                config.dsp.custom_wavtool_path.clone()
+            },
 
             playback_start_instant: None,
             playback_start_offset_ms: 0.0,
@@ -381,7 +393,6 @@ impl KamafeuStudioApp {
             direct_playback_rx: None,
             direct_playback_active: false,
             progressive_playback_started: false,
-            progressive_startup_audio: Vec::new(),
             playback_chunk_buffer: Default::default(),
             render_cancel: None,
             retry_project: None,
@@ -440,6 +451,7 @@ impl KamafeuStudioApp {
             batch_lyrics_open: false,
             batch_lyrics_buffer: String::new(),
             last_window_title: String::new(),
+            last_applied_style: None,
             startup_maximize_requested: true,
             export_options_dialog_open: false,
             export_audio_scope,

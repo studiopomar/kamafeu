@@ -3,6 +3,8 @@
 #include "AudioModel/AudioModel.h"
 #include "AudioModel/Synthesis/Synthesis.h"
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -10,6 +12,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -35,14 +38,90 @@ std::mutex &cache_mutex() {
     static auto *mtx = new std::mutex();
     return *mtx;
 }
-// Upstream WORLD's randn state is process-global. CheapTrick, D4C and
-// Synthesis reseed and consume it, so overlapping renders can change PCM.
-std::recursive_mutex &world_mutex() {
-    static auto *mtx = new std::recursive_mutex();
-    return *mtx;
+
+constexpr size_t kDefaultAnalysisCacheMaxBytes = 256ull * 1024 * 1024;
+
+size_t configured_cache_max_bytes() {
+    if (const char *env = std::getenv("TAINAH_ANALYSIS_CACHE_MAX_BYTES")) {
+        if (env[0] != '\0' && std::isdigit(static_cast<unsigned char>(env[0]))) {
+            errno = 0;
+            char *end = nullptr;
+            const unsigned long long parsed = std::strtoull(env, &end, 10);
+            if (errno == 0 && end && end != env && *end == '\0') {
+                return static_cast<size_t>(parsed);
+            }
+        }
+    }
+    return kDefaultAnalysisCacheMaxBytes;
 }
-std::unordered_map<uint64_t, std::shared_ptr<const lessAudioModel>> &analysis_cache() {
-    static auto *cache = new std::unordered_map<uint64_t, std::shared_ptr<const lessAudioModel>>();
+
+size_t estimate_model_bytes(const lessAudioModel &model) {
+    size_t bytes = sizeof(lessAudioModel) + model.f0.size() * sizeof(double);
+    const size_t bins = model.w_length > 0 ? static_cast<size_t>(model.w_length) : 0;
+    bytes += model.spectrogram.size() * (sizeof(std::vector<double>) + bins * sizeof(double));
+    bytes += model.aperiodicity.size() * (sizeof(std::vector<double>) + bins * sizeof(double));
+    return bytes;
+}
+
+struct AnalysisLruCache {
+    struct Entry {
+        uint64_t key;
+        std::shared_ptr<const lessAudioModel> model;
+        size_t bytes;
+    };
+
+    std::list<Entry> lru;
+    std::unordered_map<uint64_t, std::list<Entry>::iterator> index;
+    size_t total_bytes = 0;
+
+    std::shared_ptr<const lessAudioModel> get(uint64_t key) {
+        auto it = index.find(key);
+        if (it == index.end()) return {};
+        lru.splice(lru.begin(), lru, it->second);
+        return it->second->model;
+    }
+
+    void put(uint64_t key, std::shared_ptr<const lessAudioModel> model) {
+        const size_t max_bytes = configured_cache_max_bytes();
+        auto existing = index.find(key);
+        if (existing != index.end()) {
+            total_bytes -= existing->second->bytes;
+            lru.erase(existing->second);
+            index.erase(existing);
+        }
+        if (!model || max_bytes == 0) {
+            evict_to_limit(max_bytes);
+            return;
+        }
+        const size_t entry_bytes = estimate_model_bytes(*model);
+        if (entry_bytes > max_bytes) {
+            evict_to_limit(max_bytes);
+            return;
+        }
+        evict_to_limit(max_bytes - entry_bytes);
+        lru.push_front(Entry{key, std::move(model), entry_bytes});
+        index[key] = lru.begin();
+        total_bytes += entry_bytes;
+    }
+
+    void evict_to_limit(size_t limit) {
+        while (!lru.empty() && total_bytes > limit) {
+            const auto &oldest = lru.back();
+            total_bytes -= oldest.bytes;
+            index.erase(oldest.key);
+            lru.pop_back();
+        }
+    }
+
+    void clear() {
+        index.clear();
+        lru.clear();
+        total_bytes = 0;
+    }
+};
+
+AnalysisLruCache &analysis_cache() {
+    static auto *cache = new AnalysisLruCache();
     return *cache;
 }
 
@@ -131,9 +210,14 @@ void save_analysis(uint64_t key, const lessAudioModel &model) {
         for (const auto &row : model.spectrogram) stream.write(reinterpret_cast<const char *>(row.data()), bins * sizeof(double));
         for (const auto &row : model.aperiodicity) stream.write(reinterpret_cast<const char *>(row.data()), bins * sizeof(double));
         stream.close();
-        if (!stream) { fs::remove(temporary); return; }
-        fs::remove(destination);
-        fs::rename(temporary, destination);
+        if (!stream) { std::error_code ec; fs::remove(temporary, ec); return; }
+        std::error_code ec;
+#if defined(_WIN32)
+        fs::remove(destination, ec);
+        ec.clear();
+#endif
+        fs::rename(temporary, destination, ec);
+        if (ec) { fs::remove(temporary, ec); }
     } catch (...) { /* Cache I/O never changes render semantics. */ }
 }
 
@@ -205,10 +289,9 @@ std::shared_ptr<const lessAudioModel> obtain_analysis(const lt_render_options *o
     std::shared_ptr<const lessAudioModel> cached;
     {
         std::lock_guard<std::mutex> lock(cache_mutex());
-        auto &cache = analysis_cache();
-        auto it = cache.find(key);
-        if (it != cache.end()) cached = it->second;
+        cached = analysis_cache().get(key);
     }
+    const bool from_memory_cache = bool(cached);
     if (!cached) cached = load_analysis(key, o->sample_rate, o->frame_period_ms);
     if (!cached) {
         std::vector<double> input(o->input, o->input + o->input_length);
@@ -220,12 +303,8 @@ std::shared_ptr<const lessAudioModel> obtain_analysis(const lt_render_options *o
         config.f0_mode = o->f0_method == 2 ? lessConfigure::F0_MODE::F0_MODE_DIO : lessConfigure::F0_MODE::F0_MODE_HARVEST;
         config.f0_cheap_trick_floor = o->f0_floor;
         if (cancelled(o)) { fail(error, 2, "render cancelled"); status = 2; return {}; }
-        lessAudioModel model;
-        {
-            std::lock_guard<std::recursive_mutex> world_lock(world_mutex());
-            AudioModel analysis(input.data(), static_cast<int>(input.size()), static_cast<int>(o->sample_rate), config);
-            model = analysis.GetAudioModel();
-        }
+        AudioModel analysis(input.data(), static_cast<int>(input.size()), static_cast<int>(o->sample_rate), config);
+        lessAudioModel model = analysis.GetAudioModel();
         if (model.f0.size() < 2 || model.spectrogram.size() != model.f0.size() ||
             model.aperiodicity.size() != model.f0.size() || model.w_length <= 0) {
             fail(error, 3, "WORLD analysis returned incomplete coverage"); status = 3; return {};
@@ -234,13 +313,9 @@ std::shared_ptr<const lessAudioModel> obtain_analysis(const lt_render_options *o
         if (cancelled(o)) { fail(error, 2, "render cancelled"); status = 2; return {}; }
         save_analysis(key, *cached);
     }
-    {
+    if (!from_memory_cache) {
         std::lock_guard<std::mutex> lock(cache_mutex());
-        auto &cache = analysis_cache();
-        if (cache.size() >= 256 && cache.find(key) == cache.end()) {
-            cache.erase(cache.begin());
-        }
-        cache[key] = cached;
+        analysis_cache().put(key, cached);
     }
     return cached;
 }
@@ -504,7 +579,6 @@ int32_t lt_render(const lt_render_options *o, lt_pcm *out, lt_error *error) {
     }
     if (cancelled(o)) { fail(error, 2, "render cancelled"); return 2; }
     try {
-        std::lock_guard<std::recursive_mutex> world_lock(world_mutex());
         const auto output_length = static_cast<uint64_t>(std::llround(o->duration_ms * o->sample_rate / 1000.0));
         if (!output_length || output_length > INT32_MAX) { fail(error, 1, "requested duration out of range"); return 1; }
         size_t start = 0, end = 0;

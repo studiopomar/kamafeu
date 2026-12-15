@@ -540,12 +540,14 @@ impl KamafeuStudioApp {
                 tracks: vec![crate::project::model::UTrack {
                     name: "Vocals".to_string(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 parts: vec![{
                     let mut demo_part = crate::project::model::UVoicePart::new("WIP Demo", 0);
-                    demo_part.notes = export_notes;
+                    demo_part.notes = export_notes.into();
                     demo_part
-                }],
+                }]
+                .into(),
                 ..Default::default()
             };
 

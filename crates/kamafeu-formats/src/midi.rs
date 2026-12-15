@@ -5,8 +5,8 @@ use std::path::Path;
 
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
-use crate::dsp::pitch::midi_to_note_name;
-use crate::project::model::{UNote, UProject, UTrack, UVoicePart};
+use kamafeu_model::midi_to_note_name;
+use kamafeu_model::{SharedVec, UNote, UProject, UTrack, UVoicePart};
 
 pub struct MidiFormat;
 
@@ -48,8 +48,8 @@ impl MidiFormat {
         let mut project = UProject {
             name: "MIDI Import".to_string(),
             bpm: initial_bpm,
-            tracks: Vec::new(),
-            parts: Vec::new(),
+            tracks: SharedVec::new(),
+            parts: SharedVec::new(),
             ..UProject::default()
         };
 
@@ -111,7 +111,7 @@ impl MidiFormat {
                 ..UTrack::default()
             });
             let mut part = UVoicePart::new(track_name, target_track_index);
-            part.notes = notes;
+            part.notes = notes.into();
             project.parts.push(part);
         }
 
@@ -127,7 +127,7 @@ impl MidiFormat {
         project: &UProject,
         path: P,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        fs::write(path, Self::to_midi_bytes(project)?)?;
+        super::write_atomic(path, Self::to_midi_bytes(project)?)?;
         Ok(())
     }
 
@@ -279,7 +279,7 @@ mod tests {
         let mut part = UVoicePart::new("Test", 0);
         part.notes.push(UNote::new("ka", "C4", 0.0, 1000.0));
         part.notes.push(UNote::new("ki", "E4", 500.0, 1000.0));
-        project.parts = vec![part];
+        project.parts = SharedVec::from(vec![part]);
 
         let parsed =
             MidiFormat::parse_bytes(&MidiFormat::to_midi_bytes(&project).unwrap()).unwrap();

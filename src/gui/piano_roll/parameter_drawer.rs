@@ -6,8 +6,8 @@ use super::*;
 
 pub(super) fn draw(
     ui: &mut egui::Ui,
-    notes: &mut [UNote],
-    timbre_curve: Option<&mut Vec<crate::project::model::UTimbrePoint>>,
+    notes: &mut crate::project::SharedVec<UNote>,
+    timbre_curve: Option<&mut crate::project::SharedVec<crate::project::model::UTimbrePoint>>,
     state: &mut PianoRollState,
     keyboard_width: f32,
     timeline_scroll_x: f32,

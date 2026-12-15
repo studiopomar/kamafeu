@@ -1,5 +1,5 @@
-use crate::dsp::pitch::midi_to_note_name;
-use crate::project::model::{UNote, UProject, UTrack, UVoicePart};
+use kamafeu_model::midi_to_note_name;
+use kamafeu_model::{SharedVec, UNote, UProject, UTrack, UVoicePart};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -115,7 +115,7 @@ impl UfdataFormat {
     ) -> Result<UfdataConversionReport, Box<dyn std::error::Error>> {
         let ufdata = Self::from_uproject(project);
         let json_str = serde_json::to_string_pretty(&ufdata)?;
-        fs::write(path, json_str)?;
+        super::write_atomic(path, json_str)?;
         Ok(Self::conversion_report(project, &ufdata))
     }
 
@@ -366,13 +366,11 @@ impl UfdataFormat {
                     };
                     let absolute_ms = tick as f64 * ms_per_tick;
                     let note_start_ms = uf_note.tick_on as f64 * ms_per_tick;
-                    note.pitch_bend
-                        .points
-                        .push(crate::project::model::UPitchBendPoint {
-                            time_offset_ms: absolute_ms - note_start_ms,
-                            pitch_offset_cents: value_cents,
-                            shape: "io".to_string(),
-                        });
+                    note.pitch_bend.points.push(kamafeu_model::UPitchBendPoint {
+                        time_offset_ms: absolute_ms - note_start_ms,
+                        pitch_offset_cents: value_cents,
+                        shape: "io".to_string(),
+                    });
                     note.pitch_bend.snap_first = false;
                 }
                 for note in &mut notes {
@@ -389,8 +387,8 @@ impl UfdataFormat {
                 track_index: track_idx,
                 position_ms: 0.0,
                 duration_ms: 0.0,
-                notes,
-                timbre_curve: Vec::new(),
+                notes: notes.into(),
+                timbre_curve: SharedVec::new(),
             });
         }
 
@@ -401,14 +399,14 @@ impl UfdataFormat {
             voicebank_path: None,
             phonemizer: None,
             tracks: if tracks.is_empty() {
-                vec![UTrack::default()]
+                SharedVec::from(vec![UTrack::default()])
             } else {
-                tracks
+                tracks.into()
             },
             parts: if parts.is_empty() {
-                vec![UVoicePart::new("Part 1", 0)]
+                SharedVec::from(vec![UVoicePart::new("Part 1", 0)])
             } else {
-                parts
+                parts.into()
             },
             ..UProject::default()
         };
@@ -448,13 +446,11 @@ mod tests {
     fn ufdata_roundtrip_exports_absolute_pitch_points() {
         let mut project = UProject::default();
         let mut note = UNote::new("la", "C4", 0.0, 500.0);
-        note.pitch_bend
-            .points
-            .push(crate::project::model::UPitchBendPoint {
-                time_offset_ms: 250.0,
-                pitch_offset_cents: 50.0,
-                shape: "io".to_string(),
-            });
+        note.pitch_bend.points.push(kamafeu_model::UPitchBendPoint {
+            time_offset_ms: 250.0,
+            pitch_offset_cents: 50.0,
+            shape: "io".to_string(),
+        });
         project.parts[0].notes.push(note);
 
         let ufdata = UfdataFormat::from_uproject(&project);
@@ -475,14 +471,10 @@ mod tests {
     #[test]
     fn ufdata_report_identifies_native_features_that_cannot_be_interchanged() {
         let mut project = UProject::default();
-        project.tracks[0].fx_rack = Some(crate::audio::FxRackConfig::default());
+        project.tracks[0].fx_rack = Some(kamafeu_model::FxRackConfig::default());
         project
             .wave_parts
-            .push(crate::project::model::UWavePart::new(
-                "Backing",
-                "backing.wav",
-                0,
-            ));
+            .push(kamafeu_model::UWavePart::new("Backing", "backing.wav", 0));
 
         let ufdata = UfdataFormat::from_uproject(&project);
         let report = UfdataFormat::conversion_report(&project, &ufdata);

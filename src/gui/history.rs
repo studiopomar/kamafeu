@@ -1,10 +1,40 @@
 use crate::project::model::UProject;
 use std::collections::VecDeque;
 
+#[derive(Debug, Clone)]
+struct HistorySnapshot {
+    project: UProject,
+    revision: u64,
+}
+
+/// Fast change-detection predicate for `UProject` snapshots.
+///
+/// 1. Checks lightweight scalar metadata first (O(1)).
+/// 2. Checks `Arc::ptr_eq` across all heavy `SharedVec` collections (O(1)) so
+///    identical snapshots never traverse tracks, parts, notes, or curves.
+/// 3. Falls back to element comparison only on collections that were forked
+///    via `Arc::make_mut` (where unchanged inner `SharedVec`s still short-circuit
+///    via `Arc::ptr_eq`).
+pub(crate) fn projects_equivalent(a: &UProject, b: &UProject) -> bool {
+    if !a.scalar_metadata_eq(b) {
+        return false;
+    }
+    if a.shares_heavy_collections(b) {
+        return true;
+    }
+    a.tracks == b.tracks
+        && a.parts == b.parts
+        && a.wave_parts == b.wave_parts
+        && a.markers == b.markers
+        && a.sections == b.sections
+        && a.annotations == b.annotations
+}
+
 pub struct UndoManager {
-    undo_stack: VecDeque<UProject>,
-    redo_stack: Vec<UProject>,
+    undo_stack: VecDeque<HistorySnapshot>,
+    redo_stack: Vec<HistorySnapshot>,
     max_history: usize,
+    generation: u64,
 }
 
 impl UndoManager {
@@ -13,22 +43,51 @@ impl UndoManager {
             undo_stack: VecDeque::with_capacity(max_history.clamp(1, 100)),
             redo_stack: Vec::new(),
             max_history: max_history.max(1),
+            generation: 0,
         }
     }
 
-    pub fn push_state(&mut self, current: UProject) {
+    /// Monotonic counter incremented on every accepted history transition
+    /// (push, undo, or redo).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Returns the revision ID of the most recent undo snapshot, if any.
+    pub fn top_undo_revision(&self) -> Option<u64> {
+        self.undo_stack.back().map(|entry| entry.revision)
+    }
+
+    pub fn push_state(&mut self, mut current: UProject) {
         self.redo_stack.clear();
-        if self.undo_stack.back() == Some(&current) {
-            return;
+        if let Some(last) = self.undo_stack.back() {
+            if last.revision != 0
+                && last.revision == current.revision()
+                && last.project.shares_heavy_collections(&current)
+                && last.project.scalar_metadata_eq(&current)
+            {
+                return;
+            }
+            if projects_equivalent(&last.project, &current) {
+                return;
+            }
+        }
+        if current.revision() == 0 {
+            current.bump_revision();
         }
         if self.undo_stack.len() >= self.max_history {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back(current);
+        let revision = current.revision();
+        self.undo_stack.push_back(HistorySnapshot {
+            project: current,
+            revision,
+        });
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Applies the configured retention limit immediately and releases old
-    /// complete-project snapshots from memory.
+    /// project snapshots from memory.
     pub fn set_max_history(&mut self, max_history: usize) {
         self.max_history = max_history.max(1);
         while self.undo_stack.len() > self.max_history {
@@ -38,21 +97,37 @@ impl UndoManager {
         self.redo_stack.shrink_to_fit();
     }
 
-    pub fn undo(&mut self, current: UProject) -> Option<UProject> {
+    pub fn undo(&mut self, mut current: UProject) -> Option<UProject> {
         while let Some(prev) = self.undo_stack.pop_back() {
-            if prev != current {
-                self.redo_stack.push(current);
-                return Some(prev);
+            if !projects_equivalent(&prev.project, &current) {
+                if current.revision() == 0 {
+                    current.bump_revision();
+                }
+                let revision = current.revision();
+                self.redo_stack.push(HistorySnapshot {
+                    project: current,
+                    revision,
+                });
+                self.generation = self.generation.wrapping_add(1);
+                return Some(prev.project);
             }
         }
         None
     }
 
-    pub fn redo(&mut self, current: UProject) -> Option<UProject> {
+    pub fn redo(&mut self, mut current: UProject) -> Option<UProject> {
         while let Some(next) = self.redo_stack.pop() {
-            if next != current {
-                self.undo_stack.push_back(current);
-                return Some(next);
+            if !projects_equivalent(&next.project, &current) {
+                if current.revision() == 0 {
+                    current.bump_revision();
+                }
+                let revision = current.revision();
+                self.undo_stack.push_back(HistorySnapshot {
+                    project: current,
+                    revision,
+                });
+                self.generation = self.generation.wrapping_add(1);
+                return Some(next.project);
             }
         }
         None
@@ -146,14 +221,16 @@ impl crate::gui::KamafeuStudioApp {
         // A drag or native properties window can still own an uncommitted
         // snapshot. Commit it before undo instead of silently discarding it.
         if let Some(before) = self.pending_edit_snapshot.take() {
-            if before != self.project {
+            if !projects_equivalent(&before, &self.project) {
                 self.undo_manager.push_state(before);
+                self.project.bump_revision();
             }
         }
         if let Some(snapshot) = self.piano_roll_state.property_project_snapshot.take() {
             self.piano_roll_state.property_edit_snapshot = None;
-            if *snapshot != self.project {
+            if !projects_equivalent(&snapshot, &self.project) {
                 self.undo_manager.push_state(*snapshot);
+                self.project.bump_revision();
             }
         }
         if let Some((index, before)) = self.piano_roll_state.property_edit_snapshot.take() {
@@ -167,8 +244,9 @@ impl crate::gui::KamafeuStudioApp {
                     *note = before;
                 }
             }
-            if snapshot != self.project {
+            if !projects_equivalent(&snapshot, &self.project) {
                 self.undo_manager.push_state(snapshot);
+                self.project.bump_revision();
             }
         }
         let restored = match action {
@@ -305,6 +383,54 @@ mod tests {
         }
         history.set_max_history(2);
         assert_eq!(history.undo_stack.len(), 2);
+    }
+
+    #[test]
+    fn undo_snapshots_share_unchanged_arcs_and_track_generation_and_revisions() {
+        use crate::project::model::{UTrack, UVoicePart};
+
+        let mut base = UProject::default();
+        base.tracks.push(UTrack {
+            name: "Harmony".into(),
+            ..UTrack::default()
+        });
+        base.parts.push(UVoicePart::new("Harmony Part", 1));
+        base.parts[0].notes.push(UNote::new("a", "C4", 0.0, 480.0));
+        base.parts[1].notes.push(UNote::new("e", "E4", 0.0, 480.0));
+
+        let mut history = UndoManager::new(10);
+        assert_eq!(history.generation(), 0);
+
+        let rev0 = base.revision();
+        history.push_state(base.clone());
+        assert_eq!(history.generation(), 1);
+        assert_eq!(history.top_undo_revision(), Some(rev0));
+
+        // Pushing an identical snapshot hits the O(1) fast path and does not bump generation.
+        history.push_state(base.clone());
+        assert_eq!(history.generation(), 1);
+
+        // Mutate only part 0's notes in the live project.
+        let mut edited = base.clone();
+        edited.parts[0]
+            .notes
+            .push(UNote::new("i", "G4", 480.0, 480.0));
+        edited.bump_revision();
+
+        // Snapshot inside UndoManager still shares `tracks` and `parts[1].notes` via Arc!
+        let snapshot = &history.undo_stack.back().unwrap().project;
+        assert!(snapshot.tracks.ptr_eq(&edited.tracks));
+        assert!(snapshot.parts[1].notes.ptr_eq(&edited.parts[1].notes));
+        assert!(!snapshot.parts[0].notes.ptr_eq(&edited.parts[0].notes));
+
+        let undone = history.undo(edited.clone()).expect("undo");
+        assert_eq!(history.generation(), 2);
+        assert_eq!(undone.parts[0].notes.len(), 1);
+        assert!(undone.tracks.ptr_eq(&edited.tracks));
+
+        let redone = history.redo(undone).expect("redo");
+        assert_eq!(history.generation(), 3);
+        assert_eq!(redone.parts[0].notes.len(), 2);
     }
 }
 

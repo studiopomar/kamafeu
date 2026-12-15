@@ -59,6 +59,28 @@ pub fn find_wine_executable() -> Option<PathBuf> {
 }
 
 static WINE_SERVER_RUNNING: Mutex<bool> = Mutex::new(false);
+static WINE_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub fn requires_wine(executable_path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        executable_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = executable_path;
+        false
+    }
+}
+
+pub fn prewarm_wine_if_needed(executable_path: &Path) {
+    if requires_wine(executable_path) {
+        prewarm_wine_in_background();
+    }
+}
 
 pub fn ensure_wine_server_running() {
     let is_running = match WINE_SERVER_RUNNING.lock() {
@@ -101,6 +123,9 @@ pub fn ensure_wine_server_running() {
 }
 
 pub fn prewarm_wine_in_background() {
+    if WINE_PREWARM_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     std::thread::Builder::new()
         .name("wine-prewarm".to_string())
         .spawn(|| {
@@ -310,15 +335,8 @@ pub fn prepare_command(executable_path: &Path) -> Result<Command, String> {
         .unwrap_or_else(|_| executable_path.to_path_buf());
 
     #[cfg(unix)]
-    let ext = executable_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    #[cfg(unix)]
     {
-        if ext == "exe" {
+        if requires_wine(executable_path) {
             let wine_binary = find_wine_executable().ok_or_else(|| {
                 format!(
                     "O executável '{:?}' é um binário Windows (.exe), mas o Wine não foi encontrado no sistema.\n\
@@ -326,6 +344,7 @@ pub fn prepare_command(executable_path: &Path) -> Result<Command, String> {
                     executable_path.file_name().unwrap_or_default()
                 )
             })?;
+            prewarm_wine_in_background();
             let mut cmd = Command::new(wine_binary);
             cmd.arg(executable_path);
             // Suppress verbose Wine debug messages
@@ -406,23 +425,31 @@ pub(crate) fn run_with_timeout(
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
             return Err("execução cancelada pelo usuário".to_string());
         }
 
-        match child
-            .try_wait()
-            .map_err(|error| format!("falha ao consultar status do processo: {error}"))?
-        {
-            Some(status) => break status,
-            None if start.elapsed() >= timeout => {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return Err(format!(
                     "tempo limite excedido ({:.1}s) aguardando o processo",
                     timeout.as_secs_f64()
                 ));
             }
-            None => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(format!("falha ao consultar status do processo: {error}"));
+            }
         }
     };
 
@@ -495,5 +522,45 @@ mod tests {
             "Must not contain forward slashes: {}",
             win_str
         );
+    }
+
+    #[test]
+    fn test_requires_wine_matches_only_windows_executables_on_unix() {
+        #[cfg(unix)]
+        {
+            assert!(requires_wine(Path::new("/tools/resampler.exe")));
+            assert!(requires_wine(Path::new("/tools/RESAMPLER.EXE")));
+            assert!(!requires_wine(Path::new("/tools/straycat-rs")));
+            assert!(!requires_wine(Path::new("/tools/wavtool.sh")));
+        }
+        #[cfg(not(unix))]
+        {
+            assert!(!requires_wine(Path::new("C:\\tools\\resampler.exe")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_with_timeout_handles_success_timeout_and_cancel() {
+        let mut ok_cmd = Command::new("/bin/sh");
+        ok_cmd.args(["-c", "printf hello"]);
+        let output =
+            run_with_timeout(&mut ok_cmd, Duration::from_secs(2), None).expect("command succeeds");
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"hello");
+
+        let mut slow_cmd = Command::new("/bin/sh");
+        slow_cmd.args(["-c", "sleep 5"]);
+        let timeout_err = run_with_timeout(&mut slow_cmd, Duration::from_millis(50), None)
+            .expect_err("slow command must time out");
+        assert!(timeout_err.contains("tempo limite excedido"));
+
+        let cancel = AtomicBool::new(true);
+        let mut cancelled_cmd = Command::new("/bin/sh");
+        cancelled_cmd.args(["-c", "sleep 5"]);
+        let cancel_err =
+            run_with_timeout(&mut cancelled_cmd, Duration::from_secs(2), Some(&cancel))
+                .expect_err("cancelled command must terminate");
+        assert!(cancel_err.contains("cancelada"));
     }
 }

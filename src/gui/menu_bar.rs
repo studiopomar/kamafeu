@@ -40,186 +40,182 @@ impl KamafeuStudioApp {
         }
 
         TopBottomPanel::top("top_menu_bar")
-            .exact_height(42.0)
+            .exact_height(30.0)
             .frame(Frame::none().fill(self.config.theme.bg_panel_c32()))
             .show(ctx, |ui| {
-                // The main menu is navigation, not a toolbar: leave its
-                // surface quiet and reveal a soft pill only on hover/open.
-                ui.style_mut().spacing.button_padding = egui::vec2(8.0, 4.0);
+                // The main menu is quiet desktop navigation: clean typography at
+                // rest and a soft borderless pill on hover/open.
+                ui.style_mut().spacing.button_padding = egui::vec2(7.0, 3.0);
                 ui.scope(|ui| {
                     let theme = &self.config.theme;
                     let visuals = ui.visuals_mut();
                     visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
                     visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
                     visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                    visuals.widgets.inactive.rounding = egui::Rounding::same(6.0);
-                    visuals.widgets.hovered.bg_fill = theme.c32_alpha(theme.bg_header, 0.82);
+                    visuals.widgets.inactive.rounding = egui::Rounding::same(5.0);
+                    visuals.widgets.hovered.bg_fill = theme.c32_alpha(theme.bg_header, 0.72);
                     visuals.widgets.hovered.weak_bg_fill =
-                        theme.c32_alpha(theme.bg_header, 0.82);
-                    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(
-                        0.7_f32,
-                        theme.c32_alpha(theme.accent_color, 0.30),
-                    );
-                    visuals.widgets.hovered.rounding = egui::Rounding::same(6.0);
-                    visuals.widgets.open.bg_fill = theme.c32_alpha(theme.accent_color, 0.14);
+                        theme.c32_alpha(theme.bg_header, 0.72);
+                    visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+                    visuals.widgets.hovered.rounding = egui::Rounding::same(5.0);
+                    visuals.widgets.open.bg_fill = theme.c32_alpha(theme.accent_color, 0.16);
                     visuals.widgets.open.weak_bg_fill =
-                        theme.c32_alpha(theme.accent_color, 0.14);
+                        theme.c32_alpha(theme.accent_color, 0.16);
                     visuals.widgets.open.bg_stroke = egui::Stroke::new(
-                        0.8_f32,
-                        theme.c32_alpha(theme.accent_color, 0.46),
+                        0.7_f32,
+                        theme.c32_alpha(theme.accent_color, 0.36),
                     );
-                    visuals.widgets.open.rounding = egui::Rounding::same(6.0);
+                    visuals.widgets.open.rounding = egui::Rounding::same(5.0);
 
-                    ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::new(1.0, 2.0);
-                            self.menu_file(ui);
-                            self.menu_edit(ui);
-                            self.menu_tracks(ui);
-                            self.menu_vocal_modes(ui);
-                            self.menu_singers(ui);
-                            self.menu_view(ui, ctx);
-                            self.menu_playback(ui);
-                            self.menu_tools(ui);
-                            self.menu_language(ui);
-                            if ui
-                                .button(self.config.language.tr("Pacotes", "Packages"))
-                                .clicked()
-                            {
-                                self.packages_window_open = true;
-                                ui.close_menu();
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing = egui::Vec2::new(2.0, 0.0);
+                        self.menu_file(ui);
+                        self.menu_edit(ui);
+                        self.menu_tracks(ui);
+                        self.menu_vocal_modes(ui);
+                        self.menu_singers(ui);
+                        self.menu_view(ui, ctx);
+                        self.menu_playback(ui);
+                        self.menu_tools(ui);
+                        self.menu_language(ui);
+                        if ui
+                            .button(self.config.language.tr("Pacotes", "Packages"))
+                            .clicked()
+                        {
+                            self.packages_window_open = true;
+                            ui.close_menu();
+                        }
+                        self.menu_help(ui);
+
+                        // ==========================================
+                        // DIREITA: PÍLULA DE STATUS DO PROJETO & VERSÃO
+                        // ==========================================
+                        let lang = self.config.language;
+                        let project_display_name = if let Some(ref path) = self.current_project_path
+                        {
+                            path.file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("project.aps")
+                                .to_string()
+                        } else {
+                            let stem = self.project.name.trim();
+                            if stem.is_empty() {
+                                lang.tr("Novo Projeto", "New Project").to_string()
+                            } else {
+                                stem.to_string()
                             }
-                            self.menu_help(ui);
-                    // ==========================================
-                    // DIREITA: BADGE DO PROJETO
-                    // ==========================================
-                    let lang = self.config.language;
-                    let project_display_name = if let Some(ref path) = self.current_project_path {
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("project.aps")
-                            .to_string()
-                    } else {
-                        let stem = self.project.name.trim();
-                        if stem.is_empty() {
-                            lang.tr("Novo Projeto", "New Project").to_string()
-                        } else {
-                            stem.to_string()
-                        }
-                    };
-
-                    let title_text = if self.is_dirty {
-                        format!("* {} {}", project_display_name, lang.tr("(Não salvo)", "(Unsaved)"))
-                    } else {
-                        project_display_name.clone()
-                    };
-
-                    let is_light = self.config.theme.is_light();
-                    let (badge_bg, badge_border, badge_fg, badge_icon, badge_tooltip) = if self.is_dirty {
-                        if is_light {
-                            (
-                                ui.visuals().warn_fg_color,
-                                egui::Stroke::new(1.0_f32, ui.visuals().error_fg_color),
-                                ui.visuals().warn_fg_color,
-                                "●",
-                                lang.tr(
-                                    "Projeto modificado (não salvo). Clique aqui ou use Ctrl+S / Cmd+S para salvar agora.",
-                                    "Project modified (unsaved). Click here or press Ctrl+S / Cmd+S to save now.",
-                                ),
-                            )
-                        } else {
-                            (
-                                ui.visuals().panel_fill,
-                                egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color),
-                                ui.visuals().warn_fg_color,
-                                "●",
-                                lang.tr(
-                                    "Projeto modificado (não salvo). Clique aqui ou use Ctrl+S / Cmd+S para salvar agora.",
-                                    "Project modified (unsaved). Click here or press Ctrl+S / Cmd+S to save now.",
-                                ),
-                            )
-                        }
-                    } else {
-                        if is_light {
-                            (
-                                ui.visuals().text_color(),
-                                egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
-                                ui.visuals().hyperlink_color,
-                                "•",
-                                lang.tr(
-                                    "Projeto salvo no disco. Clique para salvar novamente ou salvar cópia.",
-                                    "Project saved to disk. Click to save again or save copy.",
-                                ),
-                            )
-                        } else {
-                            (
-                                ui.visuals().panel_fill,
-                                egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color),
-                                ui.visuals().hyperlink_color,
-                                "•",
-                                lang.tr(
-                                    "Projeto salvo no disco. Clique para salvar novamente ou salvar cópia.",
-                                    "Project saved to disk. Click to save again or save copy.",
-                                ),
-                            )
-                        }
-                    };
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(4.0);
-                        let badge_btn = egui::Button::new(
-                            egui::RichText::new(format!("{} {}", badge_icon, title_text))
-                                .size(10.5)
-                                .strong()
-                                .color(badge_fg),
-                        )
-                        .fill(badge_bg)
-                        .stroke(badge_border)
-                        .rounding(egui::Rounding::same(4.0));
-
-                        let resp = ui.add(badge_btn).on_hover_text(badge_tooltip);
-                        if resp.clicked() {
-                            self.save_project();
-                        }
-
-                        ui.add_space(4.0);
-                        let (v_bg, v_stroke, v_fg) = if is_light {
-                            (
-                                ui.visuals().warn_fg_color,
-                                egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color),
-                                ui.visuals().error_fg_color,
-                            )
-                        } else {
-                            (
-                                ui.visuals().panel_fill,
-                                egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color),
-                                ui.visuals().warn_fg_color,
-                            )
                         };
-                        let version_badge = egui::Button::new(
-                            egui::RichText::new(format!("v{}", crate::APP_VERSION))
-                                .size(10.0)
-                                .strong()
-                                .color(v_fg),
-                        )
-                        .fill(v_bg)
-                        .stroke(v_stroke)
-                        .rounding(egui::Rounding::same(4.0));
 
-                        let version_resp = ui.add(version_badge).on_hover_text(lang.tr(
-                            &format!("Kamafeu Studio v{} ({})\nCodinome: {}\nMotor de Síntese de Voz & DAW", crate::APP_VERSION, crate::APP_CODENAME, crate::APP_CODENAME),
-                            &format!("Kamafeu Studio v{} ({})\nCodename: {}\nVoice Synthesis Engine & DAW", crate::APP_VERSION, crate::APP_CODENAME, crate::APP_CODENAME),
-                        ));
-                        if version_resp.clicked() {
-                            self.shortcuts_guide_open = true;
-                        }
+                        let title_text = if self.is_dirty {
+                            format!(
+                                "{} {}",
+                                project_display_name,
+                                lang.tr("(Não salvo)", "(Unsaved)")
+                            )
+                        } else {
+                            project_display_name.clone()
+                        };
+
+                        let theme = &self.config.theme;
+                        let is_light = theme.is_light();
+                        let (badge_bg, badge_border, badge_fg, badge_icon, badge_tooltip) =
+                            if self.is_dirty {
+                                (
+                                    theme.c32_alpha(
+                                        theme.semantic.warning,
+                                        if is_light { 0.14 } else { 0.16 },
+                                    ),
+                                    egui::Stroke::new(
+                                        0.7_f32,
+                                        theme.c32_alpha(
+                                            theme.semantic.warning,
+                                            if is_light { 0.42 } else { 0.48 },
+                                        ),
+                                    ),
+                                    theme.warning_c32(),
+                                    "●",
+                                    lang.tr(
+                                        "Projeto modificado (não salvo). Clique aqui ou use Ctrl+S / Cmd+S para salvar agora.",
+                                        "Project modified (unsaved). Click here or press Ctrl+S / Cmd+S to save now.",
+                                    ),
+                                )
+                            } else {
+                                (
+                                    theme.c32_alpha(theme.bg_header, 0.65),
+                                    egui::Stroke::new(
+                                        0.7_f32,
+                                        theme.c32_alpha(theme.grid_line_sub, 0.55),
+                                    ),
+                                    theme.text_primary_c32(),
+                                    "•",
+                                    lang.tr(
+                                        "Projeto salvo no disco. Clique para salvar novamente ou salvar cópia.",
+                                        "Project saved to disk. Click to save again or save copy.",
+                                    ),
+                                )
+                            };
+
+                        let version_fg = theme.text_muted_c32();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(6.0);
+                            let badge_btn = egui::Button::new(
+                                egui::RichText::new(format!("{} {}", badge_icon, title_text))
+                                    .size(10.5)
+                                    .color(badge_fg),
+                            )
+                            .min_size(egui::Vec2::new(0.0, 21.0))
+                            .fill(badge_bg)
+                            .stroke(badge_border)
+                            .rounding(egui::Rounding::same(6.0));
+
+                            let resp = ui.add(badge_btn).on_hover_text(badge_tooltip);
+                            if resp.clicked() {
+                                self.save_project();
+                            }
+
+                            ui.add_space(2.0);
+                            let version_badge = egui::Button::new(
+                                egui::RichText::new(format!("v{}", crate::APP_VERSION))
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(version_fg),
+                            )
+                            .min_size(egui::Vec2::new(0.0, 21.0))
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE)
+                            .rounding(egui::Rounding::same(5.0));
+
+                            let version_resp = ui.add(version_badge).on_hover_text(lang.tr(
+                                &format!(
+                                    "Kamafeu Studio v{} ({})\nCodinome: {}\nMotor de Síntese de Voz & DAW",
+                                    crate::APP_VERSION,
+                                    crate::APP_CODENAME,
+                                    crate::APP_CODENAME
+                                ),
+                                &format!(
+                                    "Kamafeu Studio v{} ({})\nCodename: {}\nVoice Synthesis Engine & DAW",
+                                    crate::APP_VERSION,
+                                    crate::APP_CODENAME,
+                                    crate::APP_CODENAME
+                                ),
+                            ));
+                            if version_resp.clicked() {
+                                self.shortcuts_guide_open = true;
+                            }
+                        });
                     });
-                });
                 });
 
                 let menu_rect = ui.max_rect();
                 ui.painter().line_segment(
                     [menu_rect.left_bottom(), menu_rect.right_bottom()],
-                    egui::Stroke::new(0.7_f32, self.config.theme.c32_alpha(self.config.theme.grid_line_sub, 0.55)),
+                    egui::Stroke::new(
+                        0.7_f32,
+                        self.config
+                            .theme
+                            .c32_alpha(self.config.theme.grid_line_sub, 0.45),
+                    ),
                 );
             });
     }

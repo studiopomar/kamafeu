@@ -1257,6 +1257,10 @@ impl AudioPlayer {
         self.is_playing
     }
 
+    pub fn scheduler_position_ms(&self) -> f64 {
+        0.0
+    }
+
     pub fn set_flush_denormals_to_zero(&mut self, enabled: bool) {
         set_flush_denormals_to_zero(enabled);
     }

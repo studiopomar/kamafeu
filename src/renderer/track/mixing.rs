@@ -39,7 +39,30 @@ unsafe fn accumulate_samples_sse2(destination: &mut [f32], source: &[f32]) {
     accumulate_samples_scalar(&mut destination[vector_len..], &source[vector_len..]);
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn accumulate_samples(destination: &mut [f32], source: &[f32]) {
+    // SAFETY: NEON is mandatory on AArch64 and both slices are valid for the
+    // unaligned four-float loads/stores used below.
+    unsafe { accumulate_samples_neon(destination, source) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn accumulate_samples_neon(destination: &mut [f32], source: &[f32]) {
+    use std::arch::aarch64::{vaddq_f32, vld1q_f32, vst1q_f32};
+
+    let vector_len = destination.len().min(source.len()) / 4 * 4;
+    for index in (0..vector_len).step_by(4) {
+        let dst = vld1q_f32(destination.as_ptr().add(index));
+        let src = vld1q_f32(source.as_ptr().add(index));
+        vst1q_f32(destination.as_mut_ptr().add(index), vaddq_f32(dst, src));
+    }
+
+    accumulate_samples_scalar(&mut destination[vector_len..], &source[vector_len..]);
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline]
 fn accumulate_samples(destination: &mut [f32], source: &[f32]) {
     accumulate_samples_scalar(destination, source);
@@ -83,7 +106,30 @@ unsafe fn scale_samples_sse2(buffer: &mut [f32], scale: f32) {
     scale_samples_scalar(&mut buffer[vector_len..], scale);
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn scale_samples(buffer: &mut [f32], scale: f32) {
+    // SAFETY: NEON is mandatory on AArch64 and the slice is valid for
+    // unaligned four-float loads and stores.
+    unsafe { scale_samples_neon(buffer, scale) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn scale_samples_neon(buffer: &mut [f32], scale: f32) {
+    use std::arch::aarch64::{vdupq_n_f32, vld1q_f32, vmulq_f32, vst1q_f32};
+
+    let factor = vdupq_n_f32(scale);
+    let vector_len = buffer.len() / 4 * 4;
+    for index in (0..vector_len).step_by(4) {
+        let samples = vld1q_f32(buffer.as_ptr().add(index));
+        vst1q_f32(buffer.as_mut_ptr().add(index), vmulq_f32(samples, factor));
+    }
+
+    scale_samples_scalar(&mut buffer[vector_len..], scale);
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline]
 fn scale_samples(buffer: &mut [f32], scale: f32) {
     scale_samples_scalar(buffer, scale);
@@ -260,4 +306,31 @@ impl TrackRenderer {
 
 pub(crate) fn set_crossfade_curve(curve: &str) {
     TrackRenderer::set_crossfade_curve_impl(curve);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        accumulate_samples, accumulate_samples_scalar, scale_samples, scale_samples_scalar,
+    };
+
+    #[test]
+    fn accumulate_and_scale_simd_match_scalar_including_tails() {
+        let source = [0.25_f32, -0.5, 1.0, -0.125, 0.75, -0.25, 0.5];
+        let mut dst_simd = [0.1_f32, 0.2, -0.3, 0.4, -0.5, 0.6, -0.7];
+        let mut dst_scalar = dst_simd;
+        accumulate_samples(&mut dst_simd, &source);
+        accumulate_samples_scalar(&mut dst_scalar, &source);
+        for (a, b) in dst_simd.iter().zip(dst_scalar.iter()) {
+            assert!((a - b).abs() < 1e-6, "simd={a} scalar={b}");
+        }
+
+        let mut scaled_simd = dst_simd;
+        let mut scaled_scalar = dst_scalar;
+        scale_samples(&mut scaled_simd, 0.375);
+        scale_samples_scalar(&mut scaled_scalar, 0.375);
+        for (a, b) in scaled_simd.iter().zip(scaled_scalar.iter()) {
+            assert!((a - b).abs() < 1e-6, "simd={a} scalar={b}");
+        }
+    }
 }

@@ -73,7 +73,50 @@ unsafe fn accumulate_stereo_scaled_sse2(
     );
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn accumulate_stereo_scaled(
+    destination: &mut [f32],
+    source: &[f32],
+    left_gain: f32,
+    right_gain: f32,
+) {
+    // SAFETY: NEON is mandatory on AArch64 and both slices are valid for the
+    // unaligned four-float loads/stores used below.
+    unsafe { accumulate_stereo_scaled_neon(destination, source, left_gain, right_gain) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn accumulate_stereo_scaled_neon(
+    destination: &mut [f32],
+    source: &[f32],
+    left_gain: f32,
+    right_gain: f32,
+) {
+    use std::arch::aarch64::{vaddq_f32, vld1q_f32, vmulq_f32, vst1q_f32};
+
+    let gain_lanes = [left_gain, right_gain, left_gain, right_gain];
+    let gains = vld1q_f32(gain_lanes.as_ptr());
+    let vector_len = destination.len().min(source.len()) / 4 * 4;
+    for index in (0..vector_len).step_by(4) {
+        let mixed = vmulq_f32(vld1q_f32(source.as_ptr().add(index)), gains);
+        let existing = vld1q_f32(destination.as_ptr().add(index));
+        vst1q_f32(
+            destination.as_mut_ptr().add(index),
+            vaddq_f32(existing, mixed),
+        );
+    }
+
+    accumulate_stereo_scaled_scalar(
+        &mut destination[vector_len..],
+        &source[vector_len..],
+        left_gain,
+        right_gain,
+    );
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline]
 fn accumulate_stereo_scaled(
     destination: &mut [f32],
@@ -139,7 +182,7 @@ unsafe fn accumulate_mono_to_stereo_sse2(
 
     let left_factor = _mm_set1_ps(left_gain);
     let right_factor = _mm_set1_ps(right_gain);
-    let source_len = source.len() / 4 * 4;
+    let source_len = source.len().min(destination.len() / 2) / 4 * 4;
     for index in (0..source_len).step_by(4) {
         let samples = _mm_loadu_ps(source.as_ptr().add(index));
         let left = _mm_mul_ps(samples, left_factor);
@@ -167,7 +210,62 @@ unsafe fn accumulate_mono_to_stereo_sse2(
     );
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn accumulate_mono_to_stereo(
+    destination: &mut [f32],
+    source: &[f32],
+    left_gain: f32,
+    right_gain: f32,
+) {
+    // SAFETY: NEON is mandatory on AArch64 and the loop bounds guarantee at
+    // least two destination samples per source frame.
+    unsafe { accumulate_mono_to_stereo_neon(destination, source, left_gain, right_gain) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn accumulate_mono_to_stereo_neon(
+    destination: &mut [f32],
+    source: &[f32],
+    left_gain: f32,
+    right_gain: f32,
+) {
+    use std::arch::aarch64::{
+        vaddq_f32, vdupq_n_f32, vld1q_f32, vmulq_f32, vst1q_f32, vzip1q_f32, vzip2q_f32,
+    };
+
+    let left_factor = vdupq_n_f32(left_gain);
+    let right_factor = vdupq_n_f32(right_gain);
+    let source_len = source.len().min(destination.len() / 2) / 4 * 4;
+    for index in (0..source_len).step_by(4) {
+        let samples = vld1q_f32(source.as_ptr().add(index));
+        let left = vmulq_f32(samples, left_factor);
+        let right = vmulq_f32(samples, right_factor);
+        let low = vzip1q_f32(left, right);
+        let high = vzip2q_f32(left, right);
+        let destination_index = index * 2;
+        let existing_low = vld1q_f32(destination.as_ptr().add(destination_index));
+        let existing_high = vld1q_f32(destination.as_ptr().add(destination_index + 4));
+        vst1q_f32(
+            destination.as_mut_ptr().add(destination_index),
+            vaddq_f32(existing_low, low),
+        );
+        vst1q_f32(
+            destination.as_mut_ptr().add(destination_index + 4),
+            vaddq_f32(existing_high, high),
+        );
+    }
+
+    accumulate_mono_to_stereo_scalar(
+        &mut destination[source_len * 2..],
+        &source[source_len..],
+        left_gain,
+        right_gain,
+    );
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 #[inline]
 fn accumulate_mono_to_stereo(
     destination: &mut [f32],
@@ -185,7 +283,8 @@ fn accumulate_mono_to_stereo_scalar(
     left_gain: f32,
     right_gain: f32,
 ) {
-    for (frame, &sample) in source.iter().enumerate() {
+    let frames = source.len().min(destination.len() / 2);
+    for (frame, &sample) in source[..frames].iter().enumerate() {
         destination[frame * 2] += sample * left_gain;
         destination[frame * 2 + 1] += sample * right_gain;
     }
@@ -1062,7 +1161,8 @@ impl ProjectRenderer {
                     );
                 }
                 let notes = Self::notes_for_track(project, track_index, start_ms, end_ms);
-                let samples = match crate::voicebank::diffsinger_render::render_track(
+                #[cfg(not(target_arch = "wasm32"))]
+                let render_result = crate::voicebank::diffsinger_render::render_track(
                     &bank,
                     &notes,
                     language,
@@ -1071,7 +1171,22 @@ impl ProjectRenderer {
                     provider,
                     sample_rate,
                     cancel,
-                ) {
+                );
+                #[cfg(target_arch = "wasm32")]
+                let render_result: Result<Vec<f32>, String> = {
+                    let _ = (
+                        &bank,
+                        &notes,
+                        language,
+                        phonemizer,
+                        speaker,
+                        provider,
+                        sample_rate,
+                        cancel,
+                    );
+                    Err("DiffSinger ONNX não está disponível no navegador (WebAssembly).".to_string())
+                };
+                let samples = match render_result {
                     Ok(samples) => samples,
                     Err(error) => {
                         return RenderedAudio::failed(
@@ -1249,8 +1364,8 @@ impl ProjectRenderer {
                     track_name: track.name.clone(),
                     volume_db: track.volume_db,
                     pan: track.pan,
-                    volume_automation: track.volume_automation.clone(),
-                    pan_automation: track.pan_automation.clone(),
+                    volume_automation: track.volume_automation.to_vec(),
+                    pan_automation: track.pan_automation.to_vec(),
                     fx_rack: track.fx_rack.clone(),
                     mono,
                 })
@@ -1305,8 +1420,8 @@ impl ProjectRenderer {
                     track_name: track.name.clone(),
                     volume_db: track.volume_db,
                     pan: track.pan,
-                    volume_automation: track.volume_automation.clone(),
-                    pan_automation: track.pan_automation.clone(),
+                    volume_automation: track.volume_automation.to_vec(),
+                    pan_automation: track.pan_automation.to_vec(),
                     fx_rack: track.fx_rack.clone(),
                     mono,
                 })
@@ -1786,8 +1901,8 @@ impl ProjectRenderer {
         let temp_track = crate::project::model::UTrack {
             volume_db,
             pan,
-            volume_automation: volume_automation.to_vec(),
-            pan_automation: pan_automation.to_vec(),
+            volume_automation: volume_automation.to_vec().into(),
+            pan_automation: pan_automation.to_vec().into(),
             ..Default::default()
         };
         let required_len = mono.len().saturating_mul(2);
@@ -1997,7 +2112,8 @@ mod tests {
             UNote::new("crossing", "C4", 900.0, 300.0),
             UNote::new("inside", "C4", 1_500.0, 300.0),
             UNote::new("after", "C4", 5_100.0, 300.0),
-        ];
+        ]
+        .into();
 
         let notes = ProjectRenderer::notes_for_track(&project, 0, 1_000.0, Some(5_000.0));
         assert_eq!(notes.len(), 2);
@@ -2015,7 +2131,8 @@ mod tests {
             UNote::new("start", "C4", 0.0, 500.0),
             UNote::new("middle", "D4", 12_000.0, 500.0),
             UNote::new("distant", "E4", 24_000.0, 500.0),
-        ];
+        ]
+        .into();
 
         let notes = ProjectRenderer::notes_for_track(&project, 0, 0.0, Some(25_000.0));
         assert_eq!(notes.len(), 3);
@@ -2030,7 +2147,8 @@ mod tests {
         project.parts[0].notes = vec![
             UNote::new("long", "C4", 1_000.0, 10_000.0),
             UNote::new("later", "D4", 12_000.0, 500.0),
-        ];
+        ]
+        .into();
 
         assert_eq!(
             ProjectRenderer::preview_context_start(&project, 4_000.0, 0.0),
@@ -2054,7 +2172,8 @@ mod tests {
             UNote::new("na", "D4", 300.0, 300.0),
             UNote::new("next", "E4", 600.0, 300.0),
             UNote::new("separate", "F4", 1_500.0, 300.0),
-        ];
+        ]
+        .into();
 
         // At 650 ms the renderer must still see `no` and `na`, otherwise a
         // CVVC phonemizer can no longer form the `o n` transition.
@@ -2092,7 +2211,8 @@ mod tests {
             UNote::new("a", "C4", 0.0, 500.0),
             UNote::new("b", "E4", 1000.0, 500.0),
             UNote::new("c", "G4", 2500.0, 500.0),
-        ];
+        ]
+        .into();
 
         let directory = tempfile::tempdir().unwrap();
         let source: Vec<f32> = (0..44100)
@@ -2259,7 +2379,8 @@ mod tests {
             UNote::new("a", "C4", 0.0, 500.0),
             UNote::new("a", "D4", 500.0, 500.0),
             UNote::new("a", "E4", 1000.0, 500.0),
-        ];
+        ]
+        .into();
         let directory = tempfile::tempdir().unwrap();
         let source: Vec<f32> = (0..88_200)
             .map(|i| {
@@ -2316,7 +2437,7 @@ mod tests {
         let mut project = UProject::default();
         let mut first = UNote::new("ka", "C4", 100.0, 400.0);
         first.phoneme_durations_ms = vec![120.0, 280.0];
-        project.parts[0].notes = vec![first, UNote::new("a", "D4", 500.0, 300.0)];
+        project.parts[0].notes = vec![first, UNote::new("a", "D4", 500.0, 300.0)].into();
 
         assert_eq!(
             ProjectRenderer::preview_bounds(
@@ -2386,7 +2507,7 @@ mod tests {
         .unwrap();
         let voicebank = Voicebank::new(directory.path()).unwrap();
         let mut project = UProject::default();
-        project.parts[0].notes = vec![UNote::new("a", "C4", 0.0, 500.0)];
+        project.parts[0].notes = vec![UNote::new("a", "C4", 0.0, 500.0)].into();
         let audio = ProjectRenderer::render_preview_target_with_drivers(
             &project,
             &voicebank,
@@ -2404,5 +2525,35 @@ mod tests {
         assert!(audio.error.is_none(), "preview failed: {:?}", audio.error);
         assert_eq!(audio.frame_count(), 6_615);
         assert!(audio.samples.iter().any(|sample| sample.abs() > 1e-5));
+    }
+
+    #[test]
+    fn stereo_and_mono_to_stereo_simd_match_scalar_with_tails_and_short_dest() {
+        let stereo_src = [0.25_f32, -0.5, 0.75, -0.25, 0.125, -0.625];
+        let mut stereo_simd = [0.1_f32, -0.2, 0.3, -0.4, 0.5, -0.6];
+        let mut stereo_scalar = stereo_simd;
+        super::accumulate_stereo_scaled(&mut stereo_simd, &stereo_src, 0.8, 0.35);
+        super::accumulate_stereo_scaled_scalar(&mut stereo_scalar, &stereo_src, 0.8, 0.35);
+        for (a, b) in stereo_simd.iter().zip(stereo_scalar.iter()) {
+            assert!((a - b).abs() < 1e-6, "stereo simd={a} scalar={b}");
+        }
+
+        let mono_src = [0.2_f32, -0.4, 0.6, -0.8, 0.5, -0.1];
+        let mut dst_simd = [0.05_f32; 12];
+        let mut dst_scalar = dst_simd;
+        super::accumulate_mono_to_stereo(&mut dst_simd, &mono_src, 0.7, 0.25);
+        super::accumulate_mono_to_stereo_scalar(&mut dst_scalar, &mono_src, 0.7, 0.25);
+        for (a, b) in dst_simd.iter().zip(dst_scalar.iter()) {
+            assert!((a - b).abs() < 1e-6, "mono_to_stereo simd={a} scalar={b}");
+        }
+
+        // Shorter destination than source.len() * 2 must stay in bounds.
+        let mut short_simd = [0.0_f32; 10];
+        let mut short_scalar = short_simd;
+        super::accumulate_mono_to_stereo(&mut short_simd, &mono_src, 0.7, 0.25);
+        super::accumulate_mono_to_stereo_scalar(&mut short_scalar, &mono_src, 0.7, 0.25);
+        for (a, b) in short_simd.iter().zip(short_scalar.iter()) {
+            assert!((a - b).abs() < 1e-6, "short simd={a} scalar={b}");
+        }
     }
 }

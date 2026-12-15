@@ -153,19 +153,24 @@ fn resample_interleaved(
 }
 
 impl AudioExporter {
+    /// Computes the provenance sidecar path adjacent to an exported audio file.
+    pub fn provenance_sidecar_path<P: AsRef<Path>>(audio_path: P) -> std::path::PathBuf {
+        let mut sidecar = audio_path.as_ref().to_path_buf();
+        let extension = sidecar.extension().and_then(|value| value.to_str());
+        match extension {
+            Some(extension) => sidecar.set_extension(format!("{extension}.kamafeu.json")),
+            None => sidecar.set_extension("kamafeu.json"),
+        };
+        sidecar
+    }
+
     /// Writes the provenance next to an exported audio file. The sidecar is
     /// deliberately opt-in so existing export workflows remain unchanged.
     pub fn write_provenance_sidecar<P: AsRef<Path>>(
         audio_path: P,
         provenance: &crate::renderer::RenderProvenance,
     ) -> Result<std::path::PathBuf, String> {
-        let audio_path = audio_path.as_ref();
-        let mut sidecar = audio_path.to_path_buf();
-        let extension = sidecar.extension().and_then(|value| value.to_str());
-        match extension {
-            Some(extension) => sidecar.set_extension(format!("{extension}.kamafeu.json")),
-            None => sidecar.set_extension("kamafeu.json"),
-        };
+        let sidecar = Self::provenance_sidecar_path(audio_path);
         let json = provenance
             .to_pretty_json()
             .map_err(|error| format!("falha ao serializar proveniência: {error}"))?;

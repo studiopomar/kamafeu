@@ -52,6 +52,8 @@ fn frame_with_top_inset(
 ) -> (usize, usize) {
     let mut before = 0;
     let mut changed = 0;
+    let mut shared_notes = crate::project::SharedVec::from(std::mem::take(notes));
+    let mut shared_annotations = crate::project::SharedVec::new();
     let output = ctx.run(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
@@ -64,13 +66,13 @@ fn frame_with_top_inset(
                 ui.add_space(top_inset);
                 draw_piano_roll(
                     ui,
-                    notes,
+                    &mut shared_notes,
                     None,
                     &[],
                     0.0,
                     &[],
                     &[],
-                    &mut Vec::new(),
+                    &mut shared_annotations,
                     state,
                     &ThemeConfig::default(),
                     None,
@@ -94,6 +96,7 @@ fn frame_with_top_inset(
     );
     // Include tessellation: scrolling regenerates the mesh as well as widgets.
     let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
+    *notes = shared_notes.into_vec();
     (before, changed)
 }
 

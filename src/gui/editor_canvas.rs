@@ -139,8 +139,9 @@ impl KamafeuStudioApp {
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         if pointer_released {
             if let Some(snapshot) = self.pending_edit_snapshot.take() {
-                if snapshot != self.project {
+                if !crate::gui::history::projects_equivalent(&snapshot, &self.project) {
                     self.undo_manager.push_state(snapshot);
+                    self.project.bump_revision();
                 }
             }
         }
@@ -221,18 +222,17 @@ impl KamafeuStudioApp {
             has_error: self.transport_state.status_message.starts_with("Erro")
                 || self.transport_state.status_message.starts_with("Error"),
         };
-        let (parts_before, active_and_after) = self.project.parts.split_at_mut(part_idx);
-        let (active_part, parts_after) = active_and_after
-            .split_first_mut()
-            .expect("active piano roll part exists");
-        let active_part_position_ms = active_part.position_ms;
-        let secondary_parts: Vec<_> = parts_before
+        let active_part_position_ms = self.project.parts[part_idx].position_ms;
+        let mut active_notes = self.project.parts[part_idx].notes.clone();
+        let mut active_timbre_curve = self.project.parts[part_idx].timbre_curve.clone();
+        let secondary_parts: Vec<_> = self
+            .project
+            .parts
             .iter()
-            .chain(parts_after.iter())
-            .filter(|part| part.track_index != active_track)
+            .enumerate()
+            .filter(|(idx, part)| *idx != part_idx && part.track_index != active_track)
+            .map(|(_, part)| part)
             .collect();
-        let active_notes = &mut active_part.notes;
-        let active_timbre_curve = &mut active_part.timbre_curve;
 
         // Sync loop state to piano_roll_state
         self.piano_roll_state.loop_enabled = self.transport_state.loop_enabled;
@@ -297,22 +297,9 @@ impl KamafeuStudioApp {
             ui,
             &self.config.theme,
             self.config.language,
-            &mut self.piano_roll_state.active_tool,
-            &mut self.piano_roll_state.pitch_sub_tool,
-            &mut self.piano_roll_state.chord_quality,
-            &mut self.piano_roll_state.active_annotation_tool,
-            &mut self.piano_roll_state.annotation_text,
-            &mut self.piano_roll_state.annotation_font_monospace,
-            &mut self.piano_roll_state.annotation_font_size,
-            &mut self.piano_roll_state.annotation_next_number,
-            &mut self.piano_roll_state.annotation_countdown_bars,
-            &mut self.piano_roll_state.active_annotation_color,
-            &mut self.piano_roll_state.active_annotation_width,
-            &mut self.piano_roll_state.request_undo,
-            &mut self.piano_roll_state.show_envelope_handles,
+            &mut self.piano_roll_state,
             &mut self.transport_state.grid_snap,
             self.transport_state.bpm,
-            self.piano_roll_state.px_per_ms,
         );
 
         let batch_grid_step = self
@@ -322,7 +309,7 @@ impl KamafeuStudioApp {
             .unwrap_or(60_000.0 / self.transport_state.bpm / 4.0);
         crate::gui::piano_roll::batch_tools::draw_toolbar(
             ui,
-            active_notes,
+            &active_notes,
             &mut self.piano_roll_state,
             &self.config.theme,
             self.config.language,
@@ -331,8 +318,8 @@ impl KamafeuStudioApp {
 
         draw_piano_roll(
             ui,
-            active_notes,
-            Some(active_timbre_curve),
+            &mut active_notes,
+            Some(&mut active_timbre_curve),
             &secondary_parts,
             active_part_position_ms,
             &markers,
@@ -356,6 +343,21 @@ impl KamafeuStudioApp {
             &mut || note_changed = true,
             &mut |t| scrubbed_t = Some(t),
         );
+
+        // Write back only when CoW actually forked `active_notes` or
+        // `active_timbre_curve`, keeping `self.project.parts` shared on idle frames.
+        let notes_mutated = !active_notes.ptr_eq(&self.project.parts[part_idx].notes);
+        let timbre_mutated =
+            !active_timbre_curve.ptr_eq(&self.project.parts[part_idx].timbre_curve);
+        if notes_mutated || timbre_mutated {
+            let active_part = &mut self.project.parts[part_idx];
+            if notes_mutated {
+                active_part.notes = active_notes;
+            }
+            if timbre_mutated {
+                active_part.timbre_curve = active_timbre_curve;
+            }
+        }
 
         // Sync loop state back to transport_state if edited in piano roll
         self.transport_state.loop_enabled = self.piano_roll_state.loop_enabled;
@@ -405,29 +407,30 @@ impl KamafeuStudioApp {
         if note_changed {
             if let Some(snapshot) = self.piano_roll_state.property_project_snapshot.take() {
                 self.piano_roll_state.property_edit_snapshot = None;
-                if *snapshot != self.project {
+                if !crate::gui::history::projects_equivalent(&snapshot, &self.project) {
                     self.undo_manager.push_state(*snapshot);
+                    self.project.bump_revision();
                 }
             } else if let Some(snapshot) = self.pending_edit_snapshot.take() {
-                if snapshot != self.project {
+                if !crate::gui::history::projects_equivalent(&snapshot, &self.project) {
                     self.undo_manager.push_state(snapshot);
+                    self.project.bump_revision();
                 }
             } else if let Some(snapshot) = piano_edit_snapshot {
-                if snapshot != self.project {
+                if !crate::gui::history::projects_equivalent(&snapshot, &self.project) {
                     self.undo_manager.push_state(snapshot);
+                    self.project.bump_revision();
                 }
             }
         }
 
         if note_changed || self.piano_roll_state.continuous_edit_dirty {
-            let adjusting_consonant_timing = self
-                .piano_roll_state
-                .dragging_note_consonant
-                .is_some()
-                || self
-                    .piano_roll_state
-                    .dragging_phoneme_handle
-                    .is_some_and(|(_, kind, _, _)| kind == 2);
+            let adjusting_consonant_timing =
+                self.piano_roll_state.dragging_note_consonant.is_some()
+                    || self
+                        .piano_roll_state
+                        .dragging_phoneme_handle
+                        .is_some_and(|(_, kind, _, _)| kind == 2);
             if !adjusting_consonant_timing {
                 self.ensure_default_portamento();
                 if !self.config.workflow.allow_overlapping_notes {
@@ -448,119 +451,77 @@ impl KamafeuStudioApp {
             }
         }
 
-        if self.piano_roll_state.request_undo {
-            self.piano_roll_state.request_undo = false;
-            self.apply_project_history(ui.ctx(), crate::gui::history::HistoryAction::Undo);
-        }
-        if self.piano_roll_state.request_redo {
-            self.piano_roll_state.request_redo = false;
-            self.apply_project_history(ui.ctx(), crate::gui::history::HistoryAction::Redo);
-        }
-        if self.piano_roll_state.request_cut {
-            self.piano_roll_state.request_cut = false;
-            self.cut_selected_notes();
-        }
-        if self.piano_roll_state.request_copy {
-            self.piano_roll_state.request_copy = false;
-            self.copy_selected_notes();
-        }
-        if self.piano_roll_state.request_paste {
-            self.piano_roll_state.request_paste = false;
-            self.paste_notes();
-        }
-        if self.piano_roll_state.request_batch_lyrics {
-            self.piano_roll_state.request_batch_lyrics = false;
-            self.batch_lyrics_open = true;
-        }
-        if self.piano_roll_state.request_quantize_snap {
-            self.piano_roll_state.request_quantize_snap = false;
-            self.quantize_positions();
-        }
-        if self.piano_roll_state.request_quantize_durations {
-            self.piano_roll_state.request_quantize_durations = false;
-            self.quantize_durations();
-        }
-        if self.piano_roll_state.request_fix_overlaps {
-            self.piano_roll_state.request_fix_overlaps = false;
-            self.fix_overlapping_notes();
-        }
-        if self.piano_roll_state.request_legato {
-            self.piano_roll_state.request_legato = false;
-            self.legato_connect_notes();
-        }
-        if self.piano_roll_state.request_clean_pitch_suffixes {
-            self.piano_roll_state.request_clean_pitch_suffixes = false;
-            self.clean_pitch_suffixes_from_lyrics();
-        }
-        if self.piano_roll_state.request_rephonemize {
-            self.piano_roll_state.request_rephonemize = false;
-            let target_indices = self
-                .piano_roll_state
-                .request_rephonemize_note_indices
-                .take()
-                .unwrap_or_default();
-            if target_indices.is_empty() {
-                self.rephonemize_all_notes();
-            } else {
-                self.rephonemize_selected_notes(&target_indices);
-            }
-        }
-        if self.piano_roll_state.request_humanize {
-            self.piano_roll_state.request_humanize = false;
-            self.humanize_selection();
-        }
-        if self.piano_roll_state.request_invert_retrograde {
-            self.piano_roll_state.request_invert_retrograde = false;
-            self.invert_melody_retrograde();
-        }
-        if self.piano_roll_state.request_invert_intervals {
-            self.piano_roll_state.request_invert_intervals = false;
-            self.invert_melody_intervals();
-        }
-        if self.piano_roll_state.request_select_overlapping {
-            self.piano_roll_state.request_select_overlapping = false;
-            self.select_overlapping_notes();
-        }
-        if self.piano_roll_state.request_select_out_of_scale {
-            self.piano_roll_state.request_select_out_of_scale = false;
-            self.select_out_of_scale_notes();
-        }
-        if self.piano_roll_state.request_autopitch_all {
-            self.piano_roll_state.request_autopitch_all = false;
-            self.apply_autopitch_all();
-        }
-        if self.piano_roll_state.request_autopitch_window {
-            self.piano_roll_state.request_autopitch_window = false;
-            self.autopitch_window_open = true;
-        }
-        if self.piano_roll_state.request_export_selection_audio {
-            self.piano_roll_state.request_export_selection_audio = false;
-            self.export_selected_notes_audio();
-        }
-        if self.piano_roll_state.request_clear_selected_render_cache {
-            self.piano_roll_state.request_clear_selected_render_cache = false;
-            let was_previewing = self.transport_is_active();
-            self.pause_audio();
-            crate::renderer::resampler_cache::clear_memory_cache();
-            let _ = crate::renderer::resampler_cache::clear_disk_cache();
-            self.piano_roll_state.phoneme_cache_hash = 0;
-            self.piano_roll_state.phoneme_cache.clear();
-            self.piano_roll_state.note_phonemes_cache.clear();
-            self.piano_roll_state.rendered_waveform_peaks.clear();
-            self.preview_waveform_cache_hash = 0;
-            self.transport_state.status_message = self
-                .config
-                .language
-                .tr(
-                    "Cache das notas selecionadas limpo; renderização renovada",
-                    "Selected-note cache cleared; render refreshed",
-                )
-                .to_string();
-            if was_previewing {
-                self.play_current_track();
-            }
-        }
+        self.dispatch_editor_commands(ui.ctx());
         self.apply_piano_roll_batch_preview();
+    }
+
+    /// Single dispatch point for all `EditorCommand`s queued by piano roll
+    /// subviews during the frame. Drains the queue in FIFO order so no
+    /// transient boolean flags can linger across frames.
+    pub(crate) fn dispatch_editor_commands(&mut self, ctx: &egui::Context) {
+        use crate::gui::piano_roll::state::EditorCommand;
+
+        for command in self.piano_roll_state.drain_commands() {
+            match command {
+                EditorCommand::Undo => {
+                    self.apply_project_history(ctx, crate::gui::history::HistoryAction::Undo);
+                }
+                EditorCommand::Redo => {
+                    self.apply_project_history(ctx, crate::gui::history::HistoryAction::Redo);
+                }
+                EditorCommand::Cut => self.cut_selected_notes(),
+                EditorCommand::Copy => self.copy_selected_notes(),
+                EditorCommand::Paste => self.paste_notes(),
+                EditorCommand::OpenBatchLyrics => {
+                    self.batch_lyrics_open = true;
+                }
+                EditorCommand::QuantizeSnap => self.quantize_positions(),
+                EditorCommand::QuantizeDurations => self.quantize_durations(),
+                EditorCommand::FixOverlaps => self.fix_overlapping_notes(),
+                EditorCommand::Legato => self.legato_connect_notes(),
+                EditorCommand::CleanPitchSuffixes => self.clean_pitch_suffixes_from_lyrics(),
+                EditorCommand::RephonemizeAll => self.rephonemize_all_notes(),
+                EditorCommand::RephonemizeNotes(indices) => {
+                    if indices.is_empty() {
+                        self.rephonemize_all_notes();
+                    } else {
+                        self.rephonemize_selected_notes(&indices);
+                    }
+                }
+                EditorCommand::Humanize => self.humanize_selection(),
+                EditorCommand::InvertRetrograde => self.invert_melody_retrograde(),
+                EditorCommand::InvertIntervals => self.invert_melody_intervals(),
+                EditorCommand::SelectOverlapping => self.select_overlapping_notes(),
+                EditorCommand::SelectOutOfScale => self.select_out_of_scale_notes(),
+                EditorCommand::AutoPitchAll => self.apply_autopitch_all(),
+                EditorCommand::OpenAutoPitchWindow => {
+                    self.autopitch_window_open = true;
+                }
+                EditorCommand::ExportSelectionAudio => self.export_selected_notes_audio(),
+                EditorCommand::ClearSelectedRenderCache => {
+                    let was_previewing = self.transport_is_active();
+                    self.pause_audio();
+                    crate::renderer::resampler_cache::clear_memory_cache();
+                    let _ = crate::renderer::resampler_cache::clear_disk_cache();
+                    self.piano_roll_state.phoneme_cache_hash = 0;
+                    self.piano_roll_state.phoneme_cache.clear();
+                    self.piano_roll_state.note_phonemes_cache.clear();
+                    self.piano_roll_state.rendered_waveform_peaks.clear();
+                    self.preview_waveform_cache_hash = 0;
+                    self.transport_state.status_message = self
+                        .config
+                        .language
+                        .tr(
+                            "Cache das notas selecionadas limpo; renderização renovada",
+                            "Selected-note cache cleared; render refreshed",
+                        )
+                        .to_string();
+                    if was_previewing {
+                        self.play_current_track();
+                    }
+                }
+            }
+        }
     }
 
     fn draw_mobile_settings(&mut self, ui: &mut egui::Ui) {
@@ -694,5 +655,117 @@ impl KamafeuStudioApp {
                     self.preferences_window_open = true;
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod editor_command_tests {
+    use crate::gui::piano_roll::state::EditorCommand;
+    use crate::project::model::UNote;
+    use eframe::egui;
+
+    #[test]
+    fn editor_command_queue_preserves_fifo_order_and_drains_cleanly() {
+        let mut state = crate::gui::piano_roll::PianoRollState::default();
+        assert!(state.pending_commands.is_empty());
+
+        state.push_command(EditorCommand::OpenBatchLyrics);
+        state.push_command(EditorCommand::RephonemizeNotes(vec![0, 2]));
+        state.push_command(EditorCommand::Undo);
+
+        let drained = state.drain_commands();
+        assert_eq!(
+            drained,
+            vec![
+                EditorCommand::OpenBatchLyrics,
+                EditorCommand::RephonemizeNotes(vec![0, 2]),
+                EditorCommand::Undo,
+            ]
+        );
+        assert!(state.pending_commands.is_empty());
+        assert!(state.drain_commands().is_empty());
+    }
+
+    #[test]
+    fn dispatch_editor_commands_executes_queued_actions_in_single_dispatch_point() {
+        let mut app = crate::gui::voicebank_actions::tests::test_app();
+        app.project.parts[0]
+            .notes
+            .push(UNote::new("ka", "C4", 120.0, 480.0));
+        app.piano_roll_state.active_part_index = Some(0);
+        app.piano_roll_state.selected_note_index = Some(0);
+        app.piano_roll_state.selected_note_indices.insert(0);
+
+        let ctx = egui::Context::default();
+        app.piano_roll_state
+            .push_command(EditorCommand::OpenBatchLyrics);
+        app.piano_roll_state
+            .push_command(EditorCommand::OpenAutoPitchWindow);
+        app.piano_roll_state.push_command(EditorCommand::Copy);
+        app.piano_roll_state.push_command(EditorCommand::Paste);
+
+        app.dispatch_editor_commands(&ctx);
+
+        assert!(app.piano_roll_state.pending_commands.is_empty());
+        assert!(app.batch_lyrics_open);
+        assert!(app.autopitch_window_open);
+        assert_eq!(app.project.parts[0].notes.len(), 2);
+
+        // Undo and Redo through the command queue restore cleanly.
+        app.piano_roll_state.push_command(EditorCommand::Undo);
+        app.dispatch_editor_commands(&ctx);
+        assert_eq!(app.project.parts[0].notes.len(), 1);
+
+        app.piano_roll_state.push_command(EditorCommand::Redo);
+        app.dispatch_editor_commands(&ctx);
+        assert_eq!(app.project.parts[0].notes.len(), 2);
+    }
+
+    #[test]
+    fn idle_piano_roll_panel_frame_preserves_shared_vec_arcs() {
+        let mut app = crate::gui::voicebank_actions::tests::test_app();
+        app.project.parts[0]
+            .notes
+            .push(UNote::new("ka", "C4", 120.0, 480.0));
+        app.piano_roll_state.active_part_index = Some(0);
+
+        let snapshot = app.project.clone();
+        app.undo_manager.push_state(snapshot.clone());
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1000.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_editor_canvas(ctx);
+            },
+        );
+
+        assert!(
+            app.project.parts[0].notes.ptr_eq(&snapshot.parts[0].notes),
+            "idle piano roll frame must not fork active notes SharedVec (parts_eq={}, timbre_eq={}, ann_eq={})",
+            app.project.parts.ptr_eq(&snapshot.parts),
+            app.project.parts[0].timbre_curve.ptr_eq(&snapshot.parts[0].timbre_curve),
+            app.project.annotations.ptr_eq(&snapshot.annotations),
+        );
+        assert!(
+            app.project.parts[0]
+                .timbre_curve
+                .ptr_eq(&snapshot.parts[0].timbre_curve),
+            "idle piano roll frame must not fork timbre_curve SharedVec"
+        );
+        assert!(
+            app.project.parts.ptr_eq(&snapshot.parts),
+            "idle piano roll frame must not fork parts SharedVec"
+        );
+        assert!(
+            app.project.annotations.ptr_eq(&snapshot.annotations),
+            "idle piano roll frame must not fork annotations SharedVec"
+        );
     }
 }

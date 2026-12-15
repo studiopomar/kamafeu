@@ -7,7 +7,8 @@ fn app() -> KamafeuStudioApp {
     app.project.parts[0].notes = vec![
         crate::project::model::UNote::new("a", "C4", 100.0, 500.0),
         crate::project::model::UNote::new("e", "D4", 600.0, 500.0),
-    ];
+    ]
+    .into();
     app.piano_roll_state.active_part_index = Some(0);
     app.piano_roll_state.show_parameters_drawer = false;
     app.piano_roll_state.show_phoneme_ruler = false;

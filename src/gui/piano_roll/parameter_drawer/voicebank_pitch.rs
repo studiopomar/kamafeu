@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn draw(
     ui: &mut egui::Ui,
-    notes: &mut [UNote],
+    notes: &mut crate::project::SharedVec<UNote>,
     state: &mut PianoRollState,
     rect: Rect,
     response: &egui::Response,

@@ -3,11 +3,128 @@ pub mod vertical;
 use crate::gui::piano_roll::state::ArrangementMeterState;
 use crate::gui::theme::ThemeConfig;
 use crate::project::model::{UTrack, UVoicePart, UWavePart};
+use crate::project::SharedVec;
 use eframe::egui::{self, Color32, Pos2, Rect, Rounding, Stroke, Vec2};
 pub use horizontal::draw_arrangement_view;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// Shared parameter and mutation context for both horizontal and vertical
+/// arrangement views, eliminating 20+ argument lists and keeping track/part
+/// creation, selection, and i18n behavior aligned.
+pub struct ArrangementContext<'a> {
+    pub theme: &'a ThemeConfig,
+    pub tracks: &'a mut SharedVec<UTrack>,
+    pub parts: &'a mut SharedVec<UVoicePart>,
+    pub wave_parts: &'a mut SharedVec<UWavePart>,
+    pub active_track_index: &'a mut usize,
+    pub active_part_index: &'a mut Option<usize>,
+    pub playhead_ms: &'a mut f64,
+    pub px_per_ms: &'a mut f32,
+    pub bpm: f64,
+    pub horizontal_scroll_offset: &'a mut f32,
+    pub vertical_scroll_offset: &'a mut f32,
+    pub horizontal_follow_user_override: &'a mut bool,
+    pub drag_track: &'a mut Option<usize>,
+    pub track_meters: &'a mut Vec<ArrangementMeterState>,
+    pub is_playing: bool,
+    pub fx_rack_dialog_state: &'a mut crate::gui::fx_rack_dialog::FxRackDialogState,
+    pub lang: crate::config::AppLanguage,
+    pub master_fx: &'a mut crate::audio::FxRackConfig,
+    pub available_singers: &'a [crate::oto::SingerInfo],
+    pub singer_to_activate: &'a mut Option<(usize, String, Option<std::path::PathBuf>)>,
+}
+
+impl<'a> ArrangementContext<'a> {
+    /// Creates a new vocal track with an initial voice part, resizing track
+    /// meters and selecting both the new track and the new part.
+    pub fn add_vocal_track(&mut self) -> usize {
+        let new_idx = self.tracks.len();
+        self.tracks.push(UTrack {
+            name: format!("Track {}", new_idx + 1),
+            singer: self.lang.tr("Cantor Padrão", "Default Singer").to_string(),
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            ..UTrack::default()
+        });
+        self.track_meters
+            .resize(self.tracks.len(), ArrangementMeterState::default());
+        self.parts.push(UVoicePart::new(
+            format!("{} {}", self.lang.tr("Parte", "Part"), new_idx + 1),
+            new_idx,
+        ));
+        *self.active_part_index = Some(self.parts.len() - 1);
+        *self.active_track_index = new_idx;
+        new_idx
+    }
+
+    /// Creates a new voice part on `track_index` at `position_ms` with
+    /// `duration_ms`, selecting the track and new part.
+    pub fn add_voice_part(
+        &mut self,
+        track_index: usize,
+        position_ms: f64,
+        duration_ms: f64,
+    ) -> usize {
+        let mut part = UVoicePart::new(
+            format!("{} {}", self.lang.tr("Parte", "Part"), self.parts.len() + 1),
+            track_index,
+        );
+        part.position_ms = position_ms.max(0.0);
+        part.duration_ms = duration_ms.max(0.0);
+        self.parts.push(part);
+        let part_idx = self.parts.len() - 1;
+        *self.active_track_index = track_index.min(self.tracks.len().saturating_sub(1));
+        *self.active_part_index = Some(part_idx);
+        part_idx
+    }
+
+    /// Removes the voice part at `part_idx` and keeps `active_part_index` valid.
+    pub fn delete_voice_part(&mut self, part_idx: usize) -> bool {
+        if part_idx >= self.parts.len() {
+            return false;
+        }
+        self.parts.remove(part_idx);
+        *self.active_part_index = match *self.active_part_index {
+            Some(active) if active == part_idx => None,
+            Some(active) if active > part_idx => Some(active - 1),
+            other => other,
+        };
+        true
+    }
+
+    /// Removes `del_idx` (when more than one track exists), remaps all part
+    /// track indices, resizes meters, and keeps active indices in bounds.
+    pub fn delete_track(&mut self, del_idx: usize) -> bool {
+        if self.tracks.len() <= 1 || del_idx >= self.tracks.len() {
+            return false;
+        }
+        self.tracks.remove(del_idx);
+        if del_idx < self.track_meters.len() {
+            self.track_meters.remove(del_idx);
+        }
+        self.parts.retain(|p| p.track_index != del_idx);
+        *self.active_part_index = None;
+        self.wave_parts.retain(|w| w.track_index != del_idx);
+        for p in self.parts.iter_mut() {
+            if p.track_index > del_idx {
+                p.track_index -= 1;
+            }
+        }
+        for w in self.wave_parts.iter_mut() {
+            if w.track_index > del_idx {
+                w.track_index -= 1;
+            }
+        }
+        if *self.active_track_index >= self.tracks.len() {
+            *self.active_track_index = self.tracks.len().saturating_sub(1);
+        }
+        true
+    }
+}
 
 pub(super) const DAW_TRACK_PALETTE: &[[u8; 3]] = &[
     [70, 160, 225],  // Azul estúdio
@@ -53,7 +170,44 @@ pub(super) fn format_time_sec_min(ms: f64) -> String {
     }
 }
 
-pub(super) fn draw_color_palette(ui: &mut egui::Ui, current: &mut Option<[u8; 3]>) -> bool {
+pub(super) enum TrackBusAutoAction {
+    SetBus(Option<String>),
+    RecordAutomation(f64),
+    ClearAutomation,
+}
+
+pub(super) fn apply_track_bus_auto_action(track: &mut UTrack, action: TrackBusAutoAction) {
+    match action {
+        TrackBusAutoAction::SetBus(bus) => {
+            track.bus_group = bus;
+        }
+        TrackBusAutoAction::RecordAutomation(playhead_ms) => {
+            let t = playhead_ms.max(0.0);
+            track
+                .volume_automation
+                .retain(|pt| (pt.time_offset_ms - t).abs() > 5.0);
+            track
+                .volume_automation
+                .push(crate::project::model::UExpressionPoint {
+                    time_offset_ms: t,
+                    value: 0.0,
+                });
+            track
+                .volume_automation
+                .sort_by(|a, b| a.time_offset_ms.total_cmp(&b.time_offset_ms));
+        }
+        TrackBusAutoAction::ClearAutomation => {
+            track.volume_automation.clear();
+            track.pan_automation.clear();
+        }
+    }
+}
+
+pub(super) fn draw_color_palette(
+    ui: &mut egui::Ui,
+    current: &mut Option<[u8; 3]>,
+    lang: crate::config::AppLanguage,
+) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         for &color in DAW_TRACK_PALETTE {
@@ -80,7 +234,11 @@ pub(super) fn draw_color_palette(ui: &mut egui::Ui, current: &mut Option<[u8; 3]
             }
         }
     });
-    if current.is_some() && ui.button("Restaurar cor padrão").clicked() {
+    if current.is_some()
+        && ui
+            .button(lang.tr("Restaurar cor padrão", "Reset default color"))
+            .clicked()
+    {
         *current = None;
         changed = true;
     }
@@ -235,7 +393,7 @@ pub(super) fn move_clip_by_frame_delta(position_ms: f64, delta_x: f32, px_per_ms
 }
 
 pub(super) fn move_track_and_remap_parts(
-    tracks: &mut Vec<UTrack>,
+    tracks: &mut SharedVec<UTrack>,
     parts: &mut [UVoicePart],
     wave_parts: &mut [UWavePart],
     meters: &mut Vec<ArrangementMeterState>,
@@ -298,12 +456,13 @@ pub(super) fn audio_part_level(wave: &UWavePart, track: &UTrack, playhead_ms: f6
 
 pub(super) fn draw_track_bus_and_automation_controls(
     ui: &mut egui::Ui,
-    track: &mut UTrack,
+    track: &UTrack,
     track_index: usize,
     playhead_ms: f64,
     theme: &ThemeConfig,
-) -> bool {
-    let mut changed = false;
+    lang: crate::config::AppLanguage,
+) -> Option<TrackBusAutoAction> {
+    let mut action = None;
     let current_bus = track.bus_group.as_deref().unwrap_or("Master").to_string();
     let auto_count = track.volume_automation.len() + track.pan_automation.len();
     let has_routing_or_auto = track.bus_group.is_some() || auto_count > 0;
@@ -319,9 +478,12 @@ pub(super) fn draw_track_bus_and_automation_controls(
         |ui| {
             ui.set_min_width(180.0);
             ui.label(
-                egui::RichText::new(format!("Subgrupo / Bus ({current_bus})"))
-                    .strong()
-                    .size(10.0),
+                egui::RichText::new(format!(
+                    "{} ({current_bus})",
+                    lang.tr("Subgrupo / Bus", "Subgroup / Bus")
+                ))
+                .strong()
+                .size(10.0),
             );
             for (value, label) in [
                 (None, "Master"),
@@ -334,46 +496,46 @@ pub(super) fn draw_track_bus_and_automation_controls(
                     .selectable_label(track.bus_group.as_deref() == value, label)
                     .clicked()
                 {
-                    track.bus_group = value.map(String::from);
-                    changed = true;
+                    action = Some(TrackBusAutoAction::SetBus(value.map(String::from)));
                     ui.close_menu();
                 }
             }
             ui.separator();
             ui.label(
-                egui::RichText::new(format!("Automação ({auto_count} pts)"))
-                    .strong()
-                    .size(10.0),
+                egui::RichText::new(format!(
+                    "{} ({auto_count} pts)",
+                    lang.tr("Automação", "Automation")
+                ))
+                .strong()
+                .size(10.0),
             );
-            if ui.button("Gravar ponto de Volume/Pan na agulha").clicked() {
-                let t = playhead_ms.max(0.0);
-                track
-                    .volume_automation
-                    .retain(|pt| (pt.time_offset_ms - t).abs() > 5.0);
-                track
-                    .volume_automation
-                    .push(crate::project::model::UExpressionPoint {
-                        time_offset_ms: t,
-                        value: 0.0,
-                    });
-                track
-                    .volume_automation
-                    .sort_by(|a, b| a.time_offset_ms.total_cmp(&b.time_offset_ms));
-                changed = true;
+            if ui
+                .button(lang.tr(
+                    "Gravar ponto de Volume/Pan na agulha",
+                    "Record Volume/Pan point at playhead",
+                ))
+                .clicked()
+            {
+                action = Some(TrackBusAutoAction::RecordAutomation(playhead_ms));
                 ui.close_menu();
             }
-            if auto_count > 0 && ui.button("Limpar automação da faixa").clicked() {
-                track.volume_automation.clear();
-                track.pan_automation.clear();
-                changed = true;
+            if auto_count > 0
+                && ui
+                    .button(lang.tr("Limpar automação da faixa", "Clear track automation"))
+                    .clicked()
+            {
+                action = Some(TrackBusAutoAction::ClearAutomation);
                 ui.close_menu();
             }
             let _ = track_index;
         },
     )
     .response
-    .on_hover_text(format!("Bus: {current_bus} · Automação: {auto_count} pts"));
-    changed
+    .on_hover_text(format!(
+        "Bus: {current_bus} · {}: {auto_count} pts",
+        lang.tr("Automação", "Automation")
+    ));
+    action
 }
 
 pub(super) fn cached_waveform(path: &str) -> Option<Arc<WaveformPreview>> {
@@ -465,6 +627,7 @@ mod tests {
     };
     use crate::gui::piano_roll::state::ArrangementMeterState;
     use crate::project::model::{UTrack, UVoicePart, UWavePart};
+    use crate::project::SharedVec;
     use eframe::egui::Vec2;
 
     #[test]
@@ -484,7 +647,7 @@ mod tests {
 
     #[test]
     fn moving_a_track_remaps_all_part_indices_and_selection() {
-        let mut tracks = vec![
+        let mut tracks = SharedVec::from(vec![
             UTrack {
                 name: "A".into(),
                 ..UTrack::default()
@@ -497,7 +660,7 @@ mod tests {
                 name: "C".into(),
                 ..UTrack::default()
             },
-        ];
+        ]);
         let mut parts = vec![UVoicePart::new("part-a", 0), UVoicePart::new("part-c", 2)];
         let mut waves = vec![UWavePart {
             name: "audio-b".into(),
@@ -560,5 +723,186 @@ mod tests {
         assert_eq!(remap_track_index(4, 1, 3), 4);
         assert_eq!(remap_track_index(2, 1, 3), 1);
         assert_eq!(remap_track_index(2, 3, 1), 3);
+    }
+
+    #[test]
+    fn arrangement_context_aligns_track_part_creation_deletion_and_i18n() {
+        use super::ArrangementContext;
+        use crate::config::AppLanguage;
+        use crate::gui::theme::ThemeConfig;
+
+        for (lang, expected_part_prefix, expected_singer) in [
+            (AppLanguage::PtBr, "Parte", "Cantor Padrão"),
+            (AppLanguage::EnUs, "Part", "Default Singer"),
+        ] {
+            let theme = ThemeConfig::default();
+            let mut tracks = SharedVec::from(vec![UTrack::default()]);
+            let mut parts = SharedVec::from(vec![UVoicePart::new("Initial", 0)]);
+            let mut waves = SharedVec::new();
+            let mut active_track = 0usize;
+            let mut active_part = Some(0usize);
+            let mut playhead = 1_200.0;
+            let mut zoom = 0.05f32;
+            let mut scroll_x = 0.0f32;
+            let mut scroll_y = 0.0f32;
+            let mut follow_override = false;
+            let mut drag_track = None;
+            let mut meters = vec![ArrangementMeterState::default()];
+            let mut fx = crate::gui::fx_rack_dialog::FxRackDialogState::default();
+            let mut master = crate::audio::FxRackConfig::default();
+            let mut singer_to_activate = None;
+
+            let mut ctx = ArrangementContext {
+                theme: &theme,
+                tracks: &mut tracks,
+                parts: &mut parts,
+                wave_parts: &mut waves,
+                active_track_index: &mut active_track,
+                active_part_index: &mut active_part,
+                playhead_ms: &mut playhead,
+                px_per_ms: &mut zoom,
+                bpm: 120.0,
+                horizontal_scroll_offset: &mut scroll_x,
+                vertical_scroll_offset: &mut scroll_y,
+                horizontal_follow_user_override: &mut follow_override,
+                drag_track: &mut drag_track,
+                track_meters: &mut meters,
+                is_playing: false,
+                fx_rack_dialog_state: &mut fx,
+                lang,
+                master_fx: &mut master,
+                available_singers: &[],
+                singer_to_activate: &mut singer_to_activate,
+            };
+
+            let new_track = ctx.add_vocal_track();
+            assert_eq!(new_track, 1);
+            assert_eq!(*ctx.active_track_index, 1);
+            assert_eq!(*ctx.active_part_index, Some(1));
+            assert_eq!(ctx.track_meters.len(), 2);
+            assert_eq!(ctx.tracks[1].singer, expected_singer);
+            assert_eq!(ctx.parts[1].name, format!("{expected_part_prefix} 2"));
+            assert_eq!(ctx.parts[1].position_ms, 0.0);
+
+            let extra_part = ctx.add_voice_part(1, -250.0, 2_000.0);
+            assert_eq!(extra_part, 2);
+            assert_eq!(ctx.parts[2].position_ms, 0.0);
+            assert_eq!(ctx.parts[2].duration_ms, 2_000.0);
+            assert_eq!(*ctx.active_part_index, Some(2));
+
+            // Deleting an earlier part shifts active_part_index down by 1.
+            assert!(ctx.delete_voice_part(0));
+            assert_eq!(*ctx.active_part_index, Some(1));
+            // Deleting the active part clears active_part_index.
+            assert!(ctx.delete_voice_part(1));
+            assert_eq!(*ctx.active_part_index, None);
+
+            // Deleting a track succeeds when >1 track exists and remaps indices.
+            assert!(ctx.delete_track(0));
+            assert_eq!(ctx.tracks.len(), 1);
+            assert_eq!(ctx.parts[0].track_index, 0);
+            // Cannot delete the last remaining track.
+            assert!(!ctx.delete_track(0));
+        }
+    }
+
+    #[test]
+    fn idle_horizontal_and_vertical_arrangement_frames_preserve_shared_vec_arcs() {
+        use super::{horizontal, vertical, ArrangementContext};
+        use crate::config::AppLanguage;
+        use crate::gui::theme::ThemeConfig;
+        use crate::project::model::UNote;
+        use eframe::egui::{self, Pos2, Rect};
+
+        let theme = ThemeConfig::default();
+        let mut tracks = SharedVec::from(vec![UTrack::default(), UTrack::default()]);
+        let mut part = UVoicePart::new("Vocal", 0);
+        part.notes.push(UNote::new("ka", "C4", 100.0, 480.0));
+        let mut parts = SharedVec::from(vec![part]);
+        let mut waves = SharedVec::from(vec![UWavePart {
+            name: "Inst".into(),
+            file_path: String::new(),
+            track_index: 1,
+            position_ms: 0.0,
+            file_offset_ms: 0.0,
+            volume_db: 0.0,
+            duration_ms: 2_000.0,
+        }]);
+
+        let tracks_snap = tracks.clone();
+        let parts_snap = parts.clone();
+        let notes_snap = parts[0].notes.clone();
+        let waves_snap = waves.clone();
+
+        let mut active_track = 0usize;
+        let mut active_part = Some(0usize);
+        let mut playhead = 0.0;
+        let mut zoom = 0.05f32;
+        let mut scroll_x = 0.0f32;
+        let mut scroll_y = 0.0f32;
+        let mut follow_override = false;
+        let mut drag_track = None;
+        let mut meters = vec![ArrangementMeterState::default(); 2];
+        let mut fx = crate::gui::fx_rack_dialog::FxRackDialogState::default();
+        let mut master = crate::audio::FxRackConfig::default();
+        let mut singer_to_activate = None;
+
+        for draw_vertical in [false, true] {
+            let egui_ctx = egui::Context::default();
+            let _ = egui_ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut arr_ctx = ArrangementContext {
+                            theme: &theme,
+                            tracks: &mut tracks,
+                            parts: &mut parts,
+                            wave_parts: &mut waves,
+                            active_track_index: &mut active_track,
+                            active_part_index: &mut active_part,
+                            playhead_ms: &mut playhead,
+                            px_per_ms: &mut zoom,
+                            bpm: 120.0,
+                            horizontal_scroll_offset: &mut scroll_x,
+                            vertical_scroll_offset: &mut scroll_y,
+                            horizontal_follow_user_override: &mut follow_override,
+                            drag_track: &mut drag_track,
+                            track_meters: &mut meters,
+                            is_playing: false,
+                            fx_rack_dialog_state: &mut fx,
+                            lang: AppLanguage::EnUs,
+                            master_fx: &mut master,
+                            available_singers: &[],
+                            singer_to_activate: &mut singer_to_activate,
+                        };
+                        let changed = if draw_vertical {
+                            vertical::draw_arrangement_view(ui, &mut arr_ctx)
+                        } else {
+                            horizontal::draw_arrangement_view(ui, &mut arr_ctx)
+                        };
+                        assert!(!changed);
+                    });
+                },
+            );
+            assert!(
+                tracks.ptr_eq(&tracks_snap),
+                "idle frame (vertical={draw_vertical}) must not fork tracks SharedVec"
+            );
+            assert!(
+                parts.ptr_eq(&parts_snap),
+                "idle frame (vertical={draw_vertical}) must not fork parts SharedVec"
+            );
+            assert!(
+                parts[0].notes.ptr_eq(&notes_snap),
+                "idle frame (vertical={draw_vertical}) must not fork notes SharedVec"
+            );
+            assert!(
+                waves.ptr_eq(&waves_snap),
+                "idle frame (vertical={draw_vertical}) must not fork wave_parts SharedVec"
+            );
+        }
     }
 }

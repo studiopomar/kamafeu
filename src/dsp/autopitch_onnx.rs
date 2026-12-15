@@ -7,7 +7,105 @@ use ort::{
     value::Tensor,
 };
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
+
+const MAX_CACHED_SESSIONS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SessionCacheKey {
+    canonical_path: PathBuf,
+    file_len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl SessionCacheKey {
+    fn from_path(model_path: &Path) -> Result<Self, String> {
+        let metadata = std::fs::metadata(model_path).map_err(|e| {
+            format!(
+                "Modelo AutoPitch ONNX não encontrado em '{}': {e}. Verifique o caminho em Preferências > Motor / AutoPitch ou instale o pacote do modelo ONNX.",
+                model_path.display()
+            )
+        })?;
+        let canonical_path =
+            std::fs::canonicalize(model_path).unwrap_or_else(|_| model_path.to_path_buf());
+        Ok(Self {
+            canonical_path,
+            file_len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+struct SessionCache<V = Arc<Mutex<Session>>> {
+    entries: Vec<(SessionCacheKey, V)>,
+}
+
+impl<V: Clone> SessionCache<V> {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn get(&mut self, key: &SessionCacheKey) -> Option<V> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos);
+        let value = entry.1.clone();
+        self.entries.insert(0, entry);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: SessionCacheKey, value: V) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        }
+        self.entries.insert(0, (key, value));
+        while self.entries.len() > MAX_CACHED_SESSIONS {
+            self.entries.pop();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+static SESSION_CACHE: LazyLock<Mutex<SessionCache>> =
+    LazyLock::new(|| Mutex::new(SessionCache::new()));
+
+pub fn clear_session_cache() {
+    let mut cache = SESSION_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.clear();
+}
+
+fn get_or_load_session(model_path: &Path) -> Result<Arc<Mutex<Session>>, String> {
+    let key = SessionCacheKey::from_path(model_path)?;
+    {
+        let mut cache = SESSION_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(session) = cache.get(&key) {
+            return Ok(session);
+        }
+    }
+
+    let session = Session::builder().map_err(|e| format!("Falha ao inicializar o ONNX Runtime ({e}). Verifique se a biblioteca dinâmica ONNX Runtime está disponível no sistema."))?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| format!("Falha ao configurar otimização ONNX: {e}"))?
+        .commit_from_file(model_path)
+        .map_err(|e| format!("Não foi possível carregar o modelo ONNX '{}': {e}. Verifique se o arquivo não está corrompido e é compatível com ONNX Runtime.", model_path.display()))?;
+    let session = Arc::new(Mutex::new(session));
+
+    let mut cache = SESSION_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.insert(key, Arc::clone(&session));
+    Ok(session)
+}
 
 pub fn diagnose_autopitch_assets(
     model_path: &Path,
@@ -53,11 +151,10 @@ pub fn apply(
         return Ok(0);
     }
     diagnose_autopitch_assets(model_path, vocab_path)?;
-    let mut session = Session::builder().map_err(|e| format!("Falha ao inicializar o ONNX Runtime ({e}). Verifique se a biblioteca dinâmica ONNX Runtime está disponível no sistema."))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|e| format!("Falha ao configurar otimização ONNX: {e}"))?
-        .commit_from_file(model_path)
-        .map_err(|e| format!("Não foi possível carregar o modelo ONNX '{}': {e}. Verifique se o arquivo não está corrompido e é compatível com ONNX Runtime.", model_path.display()))?;
+    let session_arc = get_or_load_session(model_path)?;
+    let mut session = session_arc
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if session.inputs.iter().any(|input| input.name == "features") {
         return apply_temporal_model(notes, selected, bpm, model_path, &mut session);
     }
@@ -157,7 +254,7 @@ pub fn apply(
                 shape: "io".into(),
             });
             points.sort_by(|a, b| a.time_offset_ms.total_cmp(&b.time_offset_ms));
-            notes[idx].pitch_bend.points = points;
+            notes[idx].pitch_bend.points = points.into();
             notes[idx].pitch_bend.snap_first = true;
             changed += 1;
         }
@@ -452,7 +549,7 @@ fn apply_temporal_model(
             });
         }
         if points.len() >= 2 {
-            notes[idx].pitch_bend.points = points;
+            notes[idx].pitch_bend.points = points.into();
             notes[idx].pitch_bend.snap_first = false;
             changed += 1;
         }
@@ -567,5 +664,46 @@ mod tests {
         let missing_vocab = temp_dir.path().join("missing_vocab.yaml");
         let err_vocab = diagnose_autopitch_assets(&valid_dummy, Some(&missing_vocab)).unwrap_err();
         assert!(err_vocab.contains("phoneme_vocab.yaml"));
+    }
+
+    #[test]
+    fn session_cache_key_normalizes_path_and_invalidates_on_file_change() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let model = temp_dir.path().join("autopitch.onnx");
+        std::fs::write(&model, b"model-v1").unwrap();
+
+        let key1 = SessionCacheKey::from_path(&model).unwrap();
+        let alias_path = temp_dir.path().join(".").join("autopitch.onnx");
+        let key2 = SessionCacheKey::from_path(&alias_path).unwrap();
+        assert_eq!(key1, key2);
+
+        std::fs::write(&model, b"model-v2-longer-payload").unwrap();
+        let key3 = SessionCacheKey::from_path(&model).unwrap();
+        assert_ne!(key1, key3);
+    }
+
+    #[test]
+    fn session_cache_evicts_least_recently_used_and_clears() {
+        let make_key = |idx: u64| SessionCacheKey {
+            canonical_path: PathBuf::from(format!("/tmp/model-{idx}.onnx")),
+            file_len: 100 + idx,
+            modified: None,
+        };
+        let mut cache: SessionCache<u32> = SessionCache::new();
+        for idx in 0..MAX_CACHED_SESSIONS as u64 {
+            cache.insert(make_key(idx), idx as u32);
+        }
+        // Promote key 0 to MRU; key 1 is now the LRU entry.
+        assert_eq!(cache.get(&make_key(0)), Some(0));
+
+        // Inserting one more entry must evict key 1, while keeping key 0.
+        cache.insert(make_key(99), 99);
+        assert_eq!(cache.get(&make_key(1)), None);
+        assert_eq!(cache.get(&make_key(0)), Some(0));
+        assert_eq!(cache.get(&make_key(99)), Some(99));
+
+        cache.clear();
+        assert_eq!(cache.get(&make_key(0)), None);
+        assert_eq!(cache.get(&make_key(99)), None);
     }
 }

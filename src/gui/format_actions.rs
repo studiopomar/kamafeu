@@ -362,7 +362,15 @@ impl KamafeuStudioApp {
             solo: false,
             ..crate::project::model::UTrack::default()
         });
-        let wave = crate::project::model::UWavePart::new(file_name, file_path_str, new_idx);
+        let duration_ms = crate::audio::probe_audio_file(&file_path_str)
+            .map(|info| info.duration_ms)
+            .unwrap_or(0.0);
+        let wave = crate::project::model::UWavePart::with_duration(
+            file_name,
+            file_path_str,
+            new_idx,
+            duration_ms,
+        );
         self.project.wave_parts.push(wave);
         self.active_track_index = new_idx;
         self.transport_state.status_message = "Faixa de áudio adicionada com sucesso!".to_string();

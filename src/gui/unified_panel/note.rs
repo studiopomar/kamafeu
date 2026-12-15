@@ -774,7 +774,7 @@ pub(super) fn draw(
                                         "Ajuste consoante (− estende / + encurta):",
                                         "Consonant timing (− extends / + shortens):",
                                     ))
-                                        .size(10.0),
+                                    .size(10.0),
                                 );
                                 let ct_s = ui.add_sized(
                                     Vec2::new(ui.available_width(), 18.0),
@@ -1520,7 +1520,7 @@ pub(super) fn draw(
                                     .presamp_normalization,
                                 tempo: 120.0,
                                 pitch_bend_str: String::new(),
-                                pitch_points: notes[target_idx].pitch_bend.points.clone(),
+                                pitch_points: notes[target_idx].pitch_bend.points.to_vec(),
                                 loop_start_ms: None,
                                 loop_end_ms: None,
                                 tail_start_ms: None,

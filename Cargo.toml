@@ -17,10 +17,16 @@ copaiba = []
 # A raiz é package e workspace root: os wavtools nativos compartilham o
 # mesmo lockfile e target, e entram como dependências de path abaixo.
 [workspace]
-members = ["wavtools/andromeda", "wavtools/galapagos"]
+members = [
+    "crates/kamafeu-model",
+    "crates/kamafeu-formats",
+    "crates/kamafeu-cdylib",
+    "wavtools/andromeda",
+    "wavtools/galapagos",
+]
 
 [lib]
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib"]
 
 [[bin]]
 name = "kamafeu"
@@ -110,6 +116,8 @@ assets = [
 
 [dependencies]
 andromeda-wavtool = { path = "wavtools/andromeda" }
+kamafeu-formats = { path = "crates/kamafeu-formats" }
+kamafeu-model = { path = "crates/kamafeu-model" }
 encoding_rs = "0.8"
 hound = "3.5"
 rand = "0.8"
@@ -137,7 +145,7 @@ egui_extras = { version = "0.29", default-features = false, features = ["svg"] }
 rodio = "0.19"
 ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
 wasmi = "0.31"
-ort = { version = "=2.0.0-rc.10", features = ["coreml"] }
+ort = "=2.0.0-rc.10"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 rmcp = { version = "=3.8.0", default-features = false, features = ["macros", "server", "transport-io"] }
@@ -155,6 +163,7 @@ eframe = { version = "0.29", default-features = false, features = ["default_font
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.15.3", default-features = false }
+ort = { version = "=2.0.0-rc.10", features = ["coreml"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
@@ -191,7 +200,7 @@ cc = "1.1"
 [profile.dev]
 # Nível 1: compilação rápida com otimização básica no crate principal
 opt-level = 1
-incremental = false # Evita objetos LLVM inconsistentes ao linkar lib + binário no macOS.
+incremental = true # Seguro no desktop após extração do alvo cdylib para crates/kamafeu-cdylib.
 debug = 1                 # line tables apenas: reduz tamanho do binário e acelera o linker
 split-debuginfo = "unpacked" # pula dsymutil no macOS, acelerando linking em até 10x
 

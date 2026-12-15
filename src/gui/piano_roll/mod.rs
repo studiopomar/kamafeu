@@ -38,13 +38,15 @@ use crate::gui::theme::ThemeConfig;
 
 pub(crate) fn draw_piano_roll(
     ui: &mut egui::Ui,
-    notes: &mut Vec<UNote>,
-    timbre_curve: Option<&mut Vec<crate::project::model::UTimbrePoint>>,
+    notes: &mut crate::project::SharedVec<UNote>,
+    timbre_curve: Option<&mut crate::project::SharedVec<crate::project::model::UTimbrePoint>>,
     secondary_parts: &[&UVoicePart],
     active_part_position_ms: f64,
     markers: &[UProjectMarker],
     sections: &[UProjectSection],
-    project_annotations: &mut Vec<crate::project::model::UPianoRollAnnotation>,
+    project_annotations: &mut crate::project::SharedVec<
+        crate::project::model::UPianoRollAnnotation,
+    >,
     state: &mut PianoRollState,
     theme: &ThemeConfig,
     voicebank: Option<&Voicebank>,
@@ -123,7 +125,13 @@ pub(crate) fn draw_piano_roll(
         .fold(0.0f64, f64::max);
     let total_canvas_ms = (max_note_end_ms + 30_000.0).max(60_000.0);
 
-    phoneme_cache::draw(notes, state, voicebank, phonemizer_mode, diffsinger);
+    phoneme_cache::draw(
+        notes.as_slice(),
+        state,
+        voicebank,
+        phonemizer_mode,
+        diffsinger,
+    );
 
     // Update active playback sounding keys
     state.active_sounding_keys.clear();
@@ -139,7 +147,7 @@ pub(crate) fn draw_piano_roll(
 
     minimap::draw(
         ui,
-        notes,
+        notes.as_slice(),
         state,
         theme,
         keyboard_width,
@@ -201,7 +209,13 @@ pub(crate) fn draw_piano_roll(
         on_note_changed,
     );
 
-    navigation::update_pitch_follow(ui, state, notes, ui.available_height().max(100.0), bpm);
+    navigation::update_pitch_follow(
+        ui,
+        state,
+        notes.as_slice(),
+        ui.available_height().max(100.0),
+        bpm,
+    );
 
     let grid_width = (keyboard_width as f64 + total_canvas_ms * state.px_per_ms as f64) as f32;
     let grid_width = grid_width.max(3000.0);
@@ -484,8 +498,11 @@ pub(crate) fn draw_piano_roll(
         let mut pending_mode_badges: Vec<(Rect, String)> = Vec::new();
 
         let mut pending_pitch_handles: Vec<PendingPitchHandle> = Vec::new();
+        let mut pending_envelope_set: Option<(usize, usize, f64, f64, f64)> = None;
+        let mut pending_envelope_reset: Option<(usize, usize)> = None;
+        let mut pending_consonant_reset: Option<usize> = None;
 
-        for (idx, note) in notes.iter_mut().enumerate() {
+        for (idx, note) in notes.iter().enumerate() {
             let note_midi = note.midi_key();
             if note_midi < state.min_midi || note_midi > state.max_midi {
                 continue;
@@ -1152,7 +1169,7 @@ pub(crate) fn draw_piano_roll(
                         let volume = ((y_bottom - mpos.y) / (y_bottom - y_top)).clamp(0.0, 2.0)
                             as f64
                             * 100.0;
-                        note.envelope.set_point(pt_idx, time, volume, duration);
+                        pending_envelope_set = Some((idx, pt_idx, time, volume, duration));
                         state.continuous_edit_dirty = true;
                     }
                 }
@@ -1165,7 +1182,7 @@ pub(crate) fn draw_piano_roll(
                 {
                     if let Some(pt_i) = hovered_env_pt {
                         on_before_change();
-                        note.envelope.reset_point(pt_i);
+                        pending_envelope_reset = Some((idx, pt_i));
                         state.continuous_edit_dirty = true;
                         on_note_changed();
                     }
@@ -1174,7 +1191,7 @@ pub(crate) fn draw_piano_roll(
                 if hovered_env_pt.is_some() && ui.input(|i| i.pointer.secondary_clicked()) {
                     if let Some(pt_i) = hovered_env_pt {
                         on_before_change();
-                        note.envelope.reset_point(pt_i);
+                        pending_envelope_reset = Some((idx, pt_i));
                         state.continuous_edit_dirty = true;
                         on_note_changed();
                     }
@@ -1250,7 +1267,7 @@ pub(crate) fn draw_piano_roll(
                             if is_over_consonant_handle {
                                 if ui.input(|i| i.modifiers.alt) {
                                     on_before_change();
-                                    note.expressions.consonant_timing_offset_ms = 0.0;
+                                    pending_consonant_reset = Some(idx);
                                     state.phoneme_cache_hash = 0;
                                     state.continuous_edit_dirty = true;
                                     on_note_changed();
@@ -1326,6 +1343,22 @@ pub(crate) fn draw_piano_roll(
                         }
                     }
                 }
+            }
+        }
+
+        if let Some((idx, pt_idx, time, volume, duration)) = pending_envelope_set {
+            if let Some(note) = notes.get_mut(idx) {
+                note.envelope.set_point(pt_idx, time, volume, duration);
+            }
+        }
+        if let Some((idx, pt_i)) = pending_envelope_reset {
+            if let Some(note) = notes.get_mut(idx) {
+                note.envelope.reset_point(pt_i);
+            }
+        }
+        if let Some(idx) = pending_consonant_reset {
+            if let Some(note) = notes.get_mut(idx) {
+                note.expressions.consonant_timing_offset_ms = 0.0;
             }
         }
 
@@ -1441,10 +1474,12 @@ pub(crate) fn draw_piano_roll(
         }
 
         for (index, button_rect) in vibrato_buttons {
-            if let Some(note) = notes.get_mut(index) {
-                vibrato_button::draw(
+            if let Some(note) = notes.get(index) {
+                let original_vibrato = note.vibrato.clone();
+                let mut vibrato = original_vibrato.clone();
+                vibrato_button::draw_vibrato(
                     ui,
-                    note,
+                    &mut vibrato,
                     index,
                     button_rect,
                     theme,
@@ -1452,6 +1487,11 @@ pub(crate) fn draw_piano_roll(
                     on_before_change,
                     on_note_changed,
                 );
+                if vibrato != original_vibrato {
+                    if let Some(note_mut) = notes.get_mut(index) {
+                        note_mut.vibrato = vibrato;
+                    }
+                }
             }
         }
 
@@ -2727,7 +2767,7 @@ pub(crate) fn draw_piano_roll(
 
     processed_waveform::draw(
         ui,
-        notes,
+        notes.as_slice(),
         state,
         scroll_output.inner_rect,
         keyboard_width,

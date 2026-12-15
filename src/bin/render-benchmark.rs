@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "fixture.wav=a,0,100,-500,35,10\n",
         )?;
         let mut fixture_project = UProject::default();
-        fixture_project.parts[0].notes = vec![UNote::new("a", "C4", 0.0, 900.0)];
+        fixture_project.parts[0].notes = vec![UNote::new("a", "C4", 0.0, 900.0)].into();
         let project_path = directory.path().join("fixture.aps");
         ApsFormat::save_file(&fixture_project, &project_path)?;
         let project_started = Instant::now();

@@ -36,7 +36,7 @@ pub(super) fn append_base_pitch_segment(
 pub(super) fn draw_and_interact(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
-    notes: &mut Vec<UNote>,
+    notes: &mut crate::project::SharedVec<UNote>,
     note_info: &[(u8, f64, f64, f64)],
     pending_pitch_handles: &[PendingPitchHandle],
     state: &mut PianoRollState,
@@ -441,7 +441,8 @@ pub(super) fn draw_and_interact(
                                 };
                                 notes[n_idx].pitch_bend.points = notes[n_idx]
                                     .pitch_bend
-                                    .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
+                                    .effective_points(prev_m, notes[n_idx].midi_key(), is_adj)
+                                    .into();
                             }
                             if pt_idx < notes[n_idx].pitch_bend.points.len() {
                                 notes[n_idx].pitch_bend.points.remove(pt_idx);
@@ -467,7 +468,8 @@ pub(super) fn draw_and_interact(
                                 };
                                 notes[n_idx].pitch_bend.points = notes[n_idx]
                                     .pitch_bend
-                                    .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
+                                    .effective_points(prev_m, notes[n_idx].midi_key(), is_adj)
+                                    .into();
                             }
                             if pt_idx < notes[n_idx].pitch_bend.points.len() {
                                 let cur_shape =
@@ -493,7 +495,8 @@ pub(super) fn draw_and_interact(
                             };
                             notes[n_idx].pitch_bend.points = notes[n_idx]
                                 .pitch_bend
-                                .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
+                                .effective_points(prev_m, notes[n_idx].midi_key(), is_adj)
+                                .into();
                         }
                         if pt_idx < notes[n_idx].pitch_bend.points.len() {
                             let current = notes[n_idx].pitch_bend.points[pt_idx].shape.clone();
@@ -522,7 +525,8 @@ pub(super) fn draw_and_interact(
                             };
                             notes[n_idx].pitch_bend.points = notes[n_idx]
                                 .pitch_bend
-                                .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
+                                .effective_points(prev_m, notes[n_idx].midi_key(), is_adj)
+                                .into();
                             notes[n_idx].pitch_bend.snap_first = false;
                         }
                         if pt_idx < notes[n_idx].pitch_bend.points.len() {
@@ -558,11 +562,10 @@ pub(super) fn draw_and_interact(
                                 } else {
                                     (None, false)
                                 };
-                                note.pitch_bend.points = note.pitch_bend.effective_points(
-                                    prev_m,
-                                    note.midi_key(),
-                                    is_adj,
-                                );
+                                note.pitch_bend.points = note
+                                    .pitch_bend
+                                    .effective_points(prev_m, note.midi_key(), is_adj)
+                                    .into();
                             }
 
                             let rel_t =
@@ -719,11 +722,10 @@ pub(super) fn draw_and_interact(
                                     } else {
                                         (None, false)
                                     };
-                                    note.pitch_bend.points = note.pitch_bend.effective_points(
-                                        prev_m,
-                                        note.midi_key(),
-                                        is_adj,
-                                    );
+                                    note.pitch_bend.points = note
+                                        .pitch_bend
+                                        .effective_points(prev_m, note.midi_key(), is_adj)
+                                        .into();
                                 }
 
                                 // Extract stroke segments that belong to this note
@@ -759,7 +761,7 @@ pub(super) fn draw_and_interact(
                                             &note.pitch_bend.points,
                                             3.5,
                                         );
-                                        note.pitch_bend.points = simplified;
+                                        note.pitch_bend.points = simplified.into();
                                         state.continuous_edit_dirty = true;
                                         on_note_changed();
                                     }
@@ -791,11 +793,10 @@ pub(super) fn draw_and_interact(
                                     } else {
                                         (None, false)
                                     };
-                                    note.pitch_bend.points = note.pitch_bend.effective_points(
-                                        prev_m,
-                                        note.midi_key(),
-                                        is_adj,
-                                    );
+                                    note.pitch_bend.points = note
+                                        .pitch_bend
+                                        .effective_points(prev_m, note.midi_key(), is_adj)
+                                        .into();
                                 }
 
                                 let rel_start_t = start_t - note.position_ms;
@@ -834,7 +835,7 @@ pub(super) fn draw_and_interact(
                                     &note.pitch_bend.points,
                                     3.0,
                                 );
-                                note.pitch_bend.points = simplified;
+                                note.pitch_bend.points = simplified.into();
                                 state.continuous_edit_dirty = true;
                                 on_note_changed();
                             }

@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn draw(
     ui: &mut egui::Ui,
-    notes: &mut [UNote],
+    notes: &mut crate::project::SharedVec<UNote>,
     state: &mut PianoRollState,
     theme: &ThemeConfig,
     lang: crate::config::AppLanguage,
@@ -33,10 +33,10 @@ pub(super) fn draw(
                             crate::gui::history::consume_history_shortcut(ctx);
                             match action {
                                 crate::gui::history::HistoryAction::Undo => {
-                                    state.request_undo = true
+                                    state.push_command(EditorCommand::Undo);
                                 }
                                 crate::gui::history::HistoryAction::Redo => {
-                                    state.request_redo = true
+                                    state.push_command(EditorCommand::Redo);
                                 }
                             }
                         }

@@ -524,7 +524,6 @@ impl KamafeuStudioApp {
                                     self.audio_player.stop();
                                     self.piano_roll_state.is_playing = false;
                                     self.progressive_playback_started = false;
-                                    self.progressive_startup_audio.clear();
                                     self.transport_state.status_message =
                                         format!("Erro no render: {error}");
                                 }
@@ -535,12 +534,9 @@ impl KamafeuStudioApp {
                             }
 
                             let chunk_is_final = chunk.is_final;
-                            // The waveform represents the renderer output,
-                            // never transport-only audio such as metronome
-                            // clicks. Keep this copy untouched; the mutable
-                            // buffer below is exclusively for playback.
-                            let waveform_samples = chunk.audio.samples.clone();
-
+                            // The dedicated audio bridge already sent the playback copy
+                            // to the scheduler, so `chunk.audio.samples` is untouched
+                            // renderer output ready for waveform visualization without cloning.
                             let active_track_has_fx = self
                                 .project
                                 .tracks
@@ -549,7 +545,7 @@ impl KamafeuStudioApp {
                                 .is_some_and(|fx| fx.master_enabled);
                             if !active_track_has_fx {
                                 self.piano_roll_state.merge_rendered_waveform(
-                                    &waveform_samples,
+                                    &chunk.audio.samples,
                                     chunk.audio.sample_rate,
                                     chunk.audio.channels,
                                     chunk.chunk_start_ms,
@@ -595,7 +591,6 @@ impl KamafeuStudioApp {
                         self.audio_player.stop();
                         self.piano_roll_state.is_playing = false;
                         self.progressive_playback_started = false;
-                        self.progressive_startup_audio.clear();
                         self.playback_start_instant = None;
                         let error =
                             "O worker de renderização terminou antes do chunk final. Verifique o engine e o log de renderização.";

@@ -141,6 +141,141 @@ int main() {
         lt_pcm_free(&concurrent);
     });
     for (auto &worker : workers) worker.join();
+
+    // Multi-core determinism: distinct uncached inputs running full WORLD
+    // analysis (Harvest/CheapTrick/D4C) + Synthesis concurrently across threads
+    // must produce bit-identical PCM to sequential baselines.
+    {
+        constexpr int kThreads = 4;
+        std::vector<std::vector<float>> inputs(kThreads, sample);
+        std::vector<std::vector<float>> expected_pcms(kThreads);
+        for (int t = 0; t < kThreads; ++t) {
+            inputs[t][200 + t] += 0.002f * (t + 1);
+            auto opt = options;
+            opt.duration_ms = 500;
+            opt.input = inputs[t].data();
+            opt.input_length = inputs[t].size();
+            opt.pitch_hz = 220.0 + t * 25.0;
+            lt_pcm seq{}; seq.struct_size = sizeof(seq);
+            lt_error detail{}; detail.struct_size = sizeof(detail);
+            assert(lt_render(&opt, &seq, &detail) == 0);
+            expected_pcms[t].assign(seq.samples, seq.samples + seq.length);
+            lt_pcm_free(&seq);
+        }
+        lt_cache_clear_memory();
+        std::filesystem::remove_all(cache_dir);
+        std::vector<std::thread> parallel_workers;
+        for (int t = 0; t < kThreads; ++t) {
+            parallel_workers.emplace_back([&, t] {
+                auto opt = options;
+                opt.duration_ms = 500;
+                opt.input = inputs[t].data();
+                opt.input_length = inputs[t].size();
+                opt.pitch_hz = 220.0 + t * 25.0;
+                lt_pcm par{}; par.struct_size = sizeof(par);
+                lt_error detail{}; detail.struct_size = sizeof(detail);
+                assert(lt_render(&opt, &par, &detail) == 0);
+                assert(par.length == expected_pcms[t].size());
+                for (size_t i = 0; i < par.length; ++i) {
+                    assert(par.samples[i] == expected_pcms[t][i]);
+                }
+                lt_pcm_free(&par);
+            });
+        }
+        for (auto &w : parallel_workers) w.join();
+    }
+
+    // Byte-bounded LRU cache eviction test:
+    // Each 0.5s 44.1kHz WORLD analysis (~101 frames x 1025 bins x 2 matrices x 8 bytes) is ~1.65 MiB.
+    // A 4 MiB limit holds 2 entries (A, B) but evicts the least-recently-used entry when C is added.
+    {
+        auto set_env = [](const char *k, const char *v) {
+#if defined(_WIN32)
+            _putenv_s(k, v ? v : "");
+#else
+            if (v) setenv(k, v, 1); else unsetenv(k);
+#endif
+        };
+        const auto lru_dir = std::filesystem::temp_directory_path() / "tainah-rt-abi-lru-cache";
+        std::filesystem::remove_all(lru_dir);
+        set_env("TAINAH_ANALYSIS_CACHE_DIR", lru_dir.string().c_str());
+        set_env("TAINAH_ANALYSIS_CACHE_MAX_BYTES", "4194304"); // 4 MiB (~2 models)
+        lt_cache_clear_memory();
+
+        auto make_sample = [&](float delta) {
+            auto s = sample;
+            s[50] += delta;
+            return s;
+        };
+        auto sA = make_sample(0.011f);
+        auto sB = make_sample(0.022f);
+        auto sC = make_sample(0.033f);
+        auto render_one = [&](const std::vector<float> &s) {
+            auto opt = options;
+            opt.duration_ms = 250;
+            opt.input = s.data();
+            opt.input_length = s.size();
+            lt_pcm pcm{}; pcm.struct_size = sizeof(pcm);
+            lt_error detail{}; detail.struct_size = sizeof(detail);
+            assert(lt_render(&opt, &pcm, &detail) == 0);
+            lt_pcm_free(&pcm);
+        };
+        auto disk_count = [&]() -> size_t {
+            if (!std::filesystem::exists(lru_dir)) return 0;
+            return static_cast<size_t>(std::distance(
+                std::filesystem::directory_iterator(lru_dir),
+                std::filesystem::directory_iterator{}));
+        };
+
+        render_one(sA); // RAM: [A]
+        render_one(sB); // RAM: [B, A]
+        assert(disk_count() == 2);
+        std::filesystem::remove_all(lru_dir);
+
+        // Touch A -> RAM order becomes [A, B], still hits RAM (0 disk writes).
+        render_one(sA);
+        assert(disk_count() == 0);
+
+        // Insert C -> exceeds 4 MiB, so LRU (B) must be evicted; RAM: [C, A].
+        render_one(sC);
+        assert(disk_count() == 1);
+
+        // A must still be in RAM (no new disk file).
+        render_one(sA);
+        assert(disk_count() == 1);
+
+        // B was evicted from RAM and disk was cleared -> must re-analyze and write disk file.
+        render_one(sB);
+        assert(disk_count() == 2);
+
+        // Zero budget disables RAM caching cleanly without crashing.
+        lt_cache_clear_memory();
+        std::filesystem::remove_all(lru_dir);
+        set_env("TAINAH_ANALYSIS_CACHE_MAX_BYTES", "0");
+        render_one(sA);
+        assert(disk_count() == 1);
+        std::filesystem::remove_all(lru_dir);
+        render_one(sA);
+        assert(disk_count() == 1);
+
+        // Negative / invalid env var must fall back to default 256 MiB (not wrap or crash).
+        lt_cache_clear_memory();
+        std::filesystem::remove_all(lru_dir);
+        set_env("TAINAH_ANALYSIS_CACHE_MAX_BYTES", "-1");
+        render_one(sA);
+        std::filesystem::remove_all(lru_dir);
+        render_one(sA);
+        assert(disk_count() == 0);
+
+        lt_cache_clear_memory();
+        std::filesystem::remove_all(lru_dir);
+        set_env("TAINAH_ANALYSIS_CACHE_MAX_BYTES", nullptr);
+        set_env("TAINAH_ANALYSIS_CACHE_DIR", cache_dir.string().c_str());
+        // Restore baseline disk cache state expected by later assertions.
+        std::filesystem::remove_all(cache_dir);
+        assert(lt_render(&options, &output, &error) == 0);
+        lt_pcm_free(&output);
+    }
     auto differs = [&](lt_render_options changed) {
         lt_pcm variant{}; variant.struct_size = sizeof(variant);
         lt_error detail{}; detail.struct_size = sizeof(detail);

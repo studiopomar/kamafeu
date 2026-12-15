@@ -636,7 +636,7 @@ impl AutoPitchEngine {
         let simplified = PitchBendSolver::simplify_pitch_points(&points, 1.5);
 
         let pitch_bend = UPitchBend {
-            points: simplified,
+            points: simplified.into(),
             snap_first: is_prev_adjacent,
             portamento_start_ms: -(actual_portamento_len * 0.5),
             portamento_length_ms: actual_portamento_len,
