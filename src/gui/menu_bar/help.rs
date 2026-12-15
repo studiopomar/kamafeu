@@ -73,8 +73,16 @@ impl KamafeuStudioApp {
             ui.separator();
             ui.label(
                 egui::RichText::new(lang.tr(
-                    &format!("Kamafeu Studio v{} (Calafate)", crate::APP_VERSION),
-                    &format!("Kamafeu Studio v{} (Calafate)", crate::APP_VERSION),
+                    &format!(
+                        "Kamafeu Studio v{} ({})",
+                        crate::APP_VERSION,
+                        crate::APP_CODENAME
+                    ),
+                    &format!(
+                        "Kamafeu Studio v{} ({})",
+                        crate::APP_VERSION,
+                        crate::APP_CODENAME
+                    ),
                 ))
                 .strong()
                 .size(11.5)
@@ -89,10 +97,13 @@ impl KamafeuStudioApp {
                 .color(self.config.theme.text_muted_c32()),
             );
             ui.label(
-                egui::RichText::new(lang.tr("Codinome: Calafate", "Codename: Calafate"))
-                    .size(9.0)
-                    .italics()
-                    .color(self.config.theme.text_muted_c32()),
+                egui::RichText::new(lang.tr(
+                    &format!("Codinome: {}", crate::APP_CODENAME),
+                    &format!("Codename: {}", crate::APP_CODENAME),
+                ))
+                .size(9.0)
+                .italics()
+                .color(self.config.theme.text_muted_c32()),
             );
         });
     }

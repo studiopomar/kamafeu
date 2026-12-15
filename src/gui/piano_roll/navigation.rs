@@ -160,6 +160,9 @@ pub(crate) fn update_playhead_scroll(
     if !state.is_playing {
         return;
     }
+    if state.dragging_note_idx.is_some() {
+        return;
+    }
     if state.horizontal_follow_user_override
         || state.minimap_navigation_active
         || state.minimap_drag_scroll_origin.is_some()
@@ -248,6 +251,9 @@ pub(crate) fn update_pitch_follow(
         return;
     }
     if state.vertical_follow_user_override {
+        return;
+    }
+    if state.dragging_note_idx.is_some() {
         return;
     }
     let Some(target_midi) = pitch_follow_target_midi(notes, state.playhead_ms, bpm) else {

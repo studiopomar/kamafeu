@@ -231,17 +231,28 @@ pub fn draw_timeline_grid(
                 (time_ms % beat_ms).abs() < 1e-2 || ((time_ms % beat_ms) - beat_ms).abs() < 1e-2;
 
             let (line_width, line_color) = if is_bar {
-                (1.4_f32, theme.c32_alpha(theme.grid_line_bar, 0.72))
+                (1.0_f32, theme.c32_alpha(theme.grid_line_bar, 0.72))
             } else if is_beat {
-                (1.0_f32, theme.c32_alpha(theme.grid_line_sub, 0.52))
+                (0.75_f32, theme.c32_alpha(theme.grid_line_sub, 0.52))
             } else {
-                (0.6_f32, theme.c32_alpha(theme.grid_line_sub, 0.28))
+                (0.6_f32, theme.c32_alpha(theme.grid_line_sub, 0.38))
             };
 
-            painter.line_segment(
-                [Pos2::new(x, y_line_top), Pos2::new(x, y_line_bottom)],
-                Stroke::new(line_width, line_color),
-            );
+            let line = [Pos2::new(x, y_line_top), Pos2::new(x, y_line_bottom)];
+            if is_bar || is_beat {
+                painter.line_segment(line, Stroke::new(line_width, line_color));
+            } else {
+                // Phase follows the canvas when scrolling, so the dots stay still.
+                let dot_top = grid_start_y + ((y_line_top - grid_start_y) / 5.0).ceil() * 5.0;
+                if dot_top <= y_line_bottom {
+                    painter.extend(egui::Shape::dotted_line(
+                        &[Pos2::new(x, dot_top), Pos2::new(x, y_line_bottom)],
+                        line_color,
+                        5.0,
+                        0.6,
+                    ));
+                }
+            }
         }
 
         time_ms += visual_step_ms;

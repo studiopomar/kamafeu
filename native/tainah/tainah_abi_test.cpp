@@ -13,6 +13,33 @@
 #include <fstream>
 #include <cstdlib>
 static int32_t cancel(void *context) { return *static_cast<bool *>(context) ? 1 : 0; }
+
+// Measure the rendered period, rather than merely checking that two renders
+// differ. Search around the requested note and refine the correlation peak.
+static double measured_pitch(const lt_pcm &pcm, double expected) {
+    const int first = static_cast<int>(pcm.sample_rate * 0.15);
+    const int count = static_cast<int>(pcm.sample_rate * 0.20);
+    const int low = std::max(2, static_cast<int>(pcm.sample_rate / expected / 1.15));
+    const int high = static_cast<int>(pcm.sample_rate / expected * 1.15);
+    assert(first + count + high + 1 < pcm.length);
+    auto correlation = [&](int lag) {
+        double xy = 0, xx = 0, yy = 0;
+        for (int i = first; i < first + count; ++i) {
+            const double x = pcm.samples[i], y = pcm.samples[i + lag];
+            xy += x * y; xx += x * x; yy += y * y;
+        }
+        return xy / std::sqrt(std::max(1e-30, xx * yy));
+    };
+    int peak = low;
+    for (int lag = low + 1; lag <= high; ++lag)
+        if (correlation(lag) > correlation(peak)) peak = lag;
+    assert(peak > low && peak < high);
+    const double a = correlation(peak - 1), b = correlation(peak), c = correlation(peak + 1);
+    assert(b > 0.8);
+    const double fraction = 0.5 * (a - c) / (a - 2 * b + c);
+    return pcm.sample_rate / (peak + fraction);
+}
+
 int main() {
     const auto cache_dir = std::filesystem::temp_directory_path() / "tainah-rt-abi-cache";
     std::filesystem::remove_all(cache_dir);
@@ -60,6 +87,7 @@ int main() {
     std::vector<float> baseline(output.samples, output.samples + output.length);
     lt_pcm_free(&output);
 
+
     // Backward-compatibility: callers passing earlier struct sizes must render bit-identical PCM.
     const uint32_t current_options_size = options.struct_size;
     options.struct_size = static_cast<uint32_t>(offsetof(lt_render_options, target_consonant_ms));
@@ -79,6 +107,14 @@ int main() {
     for (size_t i = 0; i < output.length; ++i) assert(output.samples[i] == baseline[i]);
     lt_pcm_free(&output);
     options.struct_size = static_cast<uint32_t>(offsetof(lt_render_options, f3_ratio));
+    assert(lt_render(&options, &output, &error) == 0);
+    for (size_t i = 0; i < output.length; ++i) assert(output.samples[i] == baseline[i]);
+    lt_pcm_free(&output);
+    options.struct_size = static_cast<uint32_t>(offsetof(lt_render_options, tension));
+    assert(lt_render(&options, &output, &error) == 0);
+    for (size_t i = 0; i < output.length; ++i) assert(output.samples[i] == baseline[i]);
+    lt_pcm_free(&output);
+    options.struct_size = static_cast<uint32_t>(offsetof(lt_render_options, deesser));
     assert(lt_render(&options, &output, &error) == 0);
     for (size_t i = 0; i < output.length; ++i) assert(output.samples[i] == baseline[i]);
     lt_pcm_free(&output);
@@ -113,9 +149,10 @@ int main() {
         double sum = 0;
         for (size_t i = 0; i < variant.length; ++i) sum += std::abs(variant.samples[i] - baseline[i]);
         lt_pcm_free(&variant);
-        if (sum <= 0.01) std::fprintf(stderr, "unchanged variant: g=%g t=%g B=%g H=%g P=%g C=%g loop=%g sum=%g\n",
+        if (sum <= 0.01) std::fprintf(stderr, "unchanged variant: g=%g t=%g B=%g H=%g P=%g C=%g loop=%g tension=%g deesser=%g growl=%g sat=%g hum=%g sum=%g\n",
             changed.gender, changed.pitch_cents, changed.breathiness, changed.high_frequency_cutoff,
-            changed.formant_shift, changed.consonant_adjustment, changed.loop_start_ms, sum);
+            changed.formant_shift, changed.consonant_adjustment, changed.loop_start_ms,
+            changed.tension, changed.deesser, changed.growl, changed.saturation, changed.humanize, sum);
         assert(sum > 0.01);
     };
     // Equivalent oto.ini positive and negative cutoffs select the same source
@@ -146,6 +183,38 @@ int main() {
     variant = options; variant.consonant_adjustment = -100; differs(variant);
     variant = options; variant.loop_start_ms = 70; variant.loop_end_ms = 350; variant.tail_start_ms = 450; differs(variant);
 
+    // High-level acoustic models:
+    variant = options; variant.tension = 50; differs(variant);
+    variant = options; variant.tension = -50; differs(variant);
+    variant = options; variant.airiness = 60; differs(variant);
+    variant = options; variant.warmth = 50; differs(variant);
+    variant = options; variant.warmth = -50; differs(variant);
+    variant = options; variant.attack_edge = 75; differs(variant);
+    variant = options; variant.attack_edge = -75; differs(variant);
+    variant = options; variant.modulation_depth = 50; differs(variant);
+
+    // State-of-the-art additions: deesser, growl, saturation, humanize, adaptive_larynx
+    variant = options; variant.deesser = 50; differs(variant);
+    variant = options; variant.growl = 40; differs(variant);
+    variant = options; variant.saturation = 35; differs(variant);
+    variant = options; variant.saturation = -35; differs(variant);
+    variant = options; variant.humanize = 45; differs(variant);
+
+    // Adaptive larynx: when pitch-shifted, adaptive larynx scales vocal tract dynamically
+    {
+        variant = options; variant.pitch_cents = 300;
+        lt_pcm shifted_base{}; shifted_base.struct_size = sizeof(shifted_base);
+        assert(lt_render(&variant, &shifted_base, &error) == 0);
+        variant.adaptive_larynx = 50;
+        lt_pcm shifted_larynx{}; shifted_larynx.struct_size = sizeof(shifted_larynx);
+        assert(lt_render(&variant, &shifted_larynx, &error) == 0);
+        double ldiff = 0;
+        for (size_t i = 0; i < shifted_larynx.length; ++i) ldiff += std::abs(shifted_larynx.samples[i] - shifted_base.samples[i]);
+        assert(ldiff > 0.01);
+        lt_pcm_free(&shifted_base);
+        lt_pcm_free(&shifted_larynx);
+    }
+
     // Vowel formant warp: neutral ratios are bit-identical to baseline.
     variant = options; variant.has_vowel_formant = 1; variant.f1_ratio = 1.0; variant.f2_ratio = 1.0;
     assert(lt_render(&variant, &output, &error) == 0);
@@ -164,6 +233,26 @@ int main() {
 
     // Out of range validation.
     variant.f1_ratio = 3.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.tension = 150.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.airiness = -5.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.warmth = 150.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.attack_edge = -150.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.modulation_depth = 150.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.deesser = 150.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.growl = -10.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.saturation = 150.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.humanize = -5.0;
+    assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
+    variant = options; variant.adaptive_larynx = 150.0;
     assert(lt_render(&variant, &output, &error) == 1 && error.code == 1);
 
     // Formant extraction API verification.
@@ -184,6 +273,30 @@ int main() {
     assert(lt_render(&options, &output, &error) == 0);
     lt_pcm_free(&output);
     assert(std::distance(std::filesystem::directory_iterator(cache_dir), std::filesystem::directory_iterator{}) == 3);
+    // Analysis bounds describe the recording, not the notes we can sing.
+    // A source around A3 must remain in tune across every chromatic target,
+    // including notes below/above its deliberately narrow detection range.
+    double max_pitch_error = 0;
+    for (int midi = 45; midi <= 84; ++midi) {
+        auto chromatic = options;
+        chromatic.duration_ms = 750;
+        chromatic.f0_floor = 160;
+        chromatic.f0_ceiling = 300;
+        chromatic.pitch_hz = 440 * std::pow(2.0, (midi - 69) / 12.0);
+        // Also verify that flag tuning and the pitch curve each apply once.
+        chromatic.pitch_cents = 25;
+        lt_pitch_point bend{0, 25, 1};
+        chromatic.pitch_points = &bend;
+        chromatic.pitch_point_count = 1;
+        const double expected = chromatic.pitch_hz * std::pow(2.0, 50.0 / 1200.0);
+        assert(lt_render(&chromatic, &output, &error) == 0);
+        const double cents = 1200 * std::log2(measured_pitch(output, expected) / expected);
+        max_pitch_error = std::max(max_pitch_error, std::abs(cents));
+        assert(std::abs(cents) < 3.0);
+        lt_pcm_free(&output);
+    }
+    std::printf("Chromatic tuning: 40 notes, maximum error %.3f cents\n", max_pitch_error);
+
     lt_pitch_point curve[] = {{0, 0}, {1500, 700}};
     options.pitch_points = curve; options.pitch_point_count = 2;
     options.gender = 50; options.breathiness = 30; options.high_frequency_cutoff = 4000;

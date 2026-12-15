@@ -24,13 +24,14 @@ focused addition before considering a framework migration.
 
 ## Visual direction
 
-The visual system is independent of the Calafate 3.0.0+ codename. The existing
-“Calafate 3.0” preset name remains intact, as do all preset palettes and saved
-theme settings. Shared composition and audio-inspired artwork should work
-across those palettes. Keep semantic success, warning, error, and meter colors
-distinct from decorative accents. The piano roll remains the highest priority
-surface; controls should support it through a clear text hierarchy, consistent
-spacing, legible focus/hover/active states, and compact but usable targets.
+The Disco 4.0 visual identity introduces a vinyl-black default palette with
+sleeve-ivory surfaces and terracotta and amber label accents. The Calafate
+preset and saved theme settings remain available for existing users. Shared
+composition and audio-inspired artwork should work across all palettes. Keep
+semantic success, warning, error, and meter colors distinct from decorative accents.
+The piano roll remains the highest priority surface; controls should support it
+through a clear text hierarchy, consistent spacing, legible
+focus/hover/active states, and compact but usable targets.
 
 This cycle slightly increases desktop body, button, small-label, and heading
 sizes and gives controls more breathing room in the shared egui style. Touch
@@ -45,6 +46,18 @@ change slider orientation, ranges, units, numeric editing, keyboard or pointer
 interaction, or controls that hide their value. Individual sliders may still
 override egui's global handle or fill options. The visual reference is broad
 and does not reproduce a specific WesAudio product.
+
+## Readability and contrast
+
+The shared contrast pass resolves primary, secondary, accent and status text
+against the canvas, panel and header at a minimum ratio of 4.5:1. Saved theme
+colors remain unchanged. Note lyrics use the actual fill composited over both
+piano row colors, including note opacity; selected fills and outlines retain
+their configured brightness. Control and text selections use an opaque tinted
+surface with a separate readable foreground. Piano pitch and vibrato traces
+have a narrow canvas-colored outline to separate them from colored notes.
+Desktop body/button/small/heading sizes are 13/12/11/16 points, with 24-point
+minimum controls. These settings need visual inspection at the user's scale.
 
 ## Performance audit boundary
 

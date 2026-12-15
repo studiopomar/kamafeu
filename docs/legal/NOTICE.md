@@ -1,6 +1,6 @@
 # Avisos de terceiros
 
-Este arquivo complementa a [Licença MIT do Kamafeu](LICENSE). A licença MIT
+Este arquivo complementa a [Licença MIT do Kamafeu](../../LICENSE). A licença MIT
 cobre o código original deste repositório, não os arquivos, modelos, bancos de
 voz, executáveis ou dados de terceiros distribuídos com ele ou usados pelo
 usuário.
@@ -23,10 +23,10 @@ usuário.
 
 As atribuições detalhadas dos recursos incluídos estão em:
 
-- [`src/phonemizer/data/openutau/README.md`](src/phonemizer/data/openutau/README.md)
-- [`src/phonemizer/data/PLUGIN-ATTRIBUTION.md`](src/phonemizer/data/PLUGIN-ATTRIBUTION.md)
-- [`src/phonemizer/data/CC-CANTO-LICENSE.md`](src/phonemizer/data/CC-CANTO-LICENSE.md)
-- [`src/phonemizer/PORTING.md`](src/phonemizer/PORTING.md)
+- [`src/phonemizer/data/openutau/README.md`](../../src/phonemizer/data/openutau/README.md)
+- [`src/phonemizer/data/PLUGIN-ATTRIBUTION.md`](../../src/phonemizer/data/PLUGIN-ATTRIBUTION.md)
+- [`src/phonemizer/data/CC-CANTO-LICENSE.md`](../../src/phonemizer/data/CC-CANTO-LICENSE.md)
+- [`src/phonemizer/PORTING.md`](../../src/phonemizer/PORTING.md)
 
 Esses arquivos preservam os créditos e as licenças dos dados derivados de
 OpenUtau, OpenUtau.Plugin.Arabic, Icelandic-Diffsinger-Phonemizer e CC-Canto.
@@ -99,7 +99,7 @@ e não instala voicebanks automaticamente.
 
 ## Direitos autorais do Kamafeu
 
-O código original do Kamafeu Studio é distribuído sob a [Licença MIT](LICENSE),
+O código original do Kamafeu Studio é distribuído sob a [Licença MIT](../../LICENSE),
 com copyright dos contribuidores do projeto. O nome Kamafeu, a identidade
 Studio Pomar e marcas de projetos externos não são transferidos pela Licença
 MIT.

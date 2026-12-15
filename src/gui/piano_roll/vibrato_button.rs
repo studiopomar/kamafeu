@@ -107,9 +107,9 @@ pub(super) fn draw(
     } else {
         theme.text_muted_c32().linear_multiply(0.75)
     };
-    let points: Vec<_> = (0..17)
+    let points: Vec<_> = (0..33)
         .map(|i| {
-            let t = i as f32 / 16.0;
+            let t = i as f32 / 32.0;
             Pos2::new(
                 rect.left() + 3.0 + t * 12.0,
                 rect.center().y - (t * std::f32::consts::TAU * 1.5).sin() * 3.0,
@@ -117,7 +117,7 @@ pub(super) fn draw(
         })
         .collect();
     ui.painter()
-        .add(egui::Shape::line(points, Stroke::new(1.3_f32, color)));
+        .add(egui::Shape::line(points, Stroke::new(0.9_f32, color)));
 
     if response.clicked() {
         ui.memory_mut(|memory| memory.toggle_popup(popup_id));

@@ -538,6 +538,157 @@ impl CopaibaNativeProject {
         Ok(())
     }
 
+    /// Mark all units in a layer with the requested `reviewed` flag, recording
+    /// undo steps for every changed unit. Returns the number of modified units.
+    pub fn batch_set_layer_units_reviewed(
+        &mut self,
+        layer_id: &str,
+        reviewed: bool,
+    ) -> Result<usize, String> {
+        let unit_ids: Vec<String> = self
+            .layers
+            .iter()
+            .find(|(layer, _)| layer.id == layer_id)
+            .ok_or_else(|| format!("unknown layer: {layer_id}"))?
+            .1
+            .units
+            .iter()
+            .filter(|unit| unit.quality.reviewed != reviewed)
+            .map(|unit| unit.id.clone())
+            .collect();
+        let mut updated = 0usize;
+        for unit_id in unit_ids {
+            self.set_unit_reviewed(layer_id, &unit_id, reviewed)?;
+            updated += 1;
+        }
+        Ok(updated)
+    }
+
+    /// Automatically refine a unit's source boundaries by trimming leading/trailing
+    /// silence and snapping marks to the nearest zero-crossing within a ±3 ms window,
+    /// while strictly preserving KFV 2 ordering invariants.
+    pub fn auto_refine_unit_boundaries(
+        &mut self,
+        layer_id: &str,
+        unit_id: &str,
+    ) -> Result<SourceRegion, String> {
+        let unit = self
+            .unit(layer_id, unit_id)
+            .ok_or_else(|| format!("unknown unit: {unit_id}"))?
+            .clone();
+        let (samples, sample_rate) = self.load_asset_audio(layer_id, &unit.asset_id)?;
+        let total_frames = samples.len() as u64;
+        if total_frames < 2 || sample_rate == 0 {
+            return Ok(unit.source);
+        }
+
+        let silence_threshold = 0.004_f32;
+        let pre_roll_frames = ((sample_rate as u64) * 8) / 1_000;
+        let tail_frames = ((sample_rate as u64) * 12) / 1_000;
+        let zc_window_frames = (((sample_rate as u64) * 3) / 1_000).max(4);
+
+        let first_active = samples
+            .iter()
+            .position(|sample| sample.abs() >= silence_threshold)
+            .map(|idx| idx as u64)
+            .unwrap_or(unit.source.start_frame);
+        let last_active = samples
+            .iter()
+            .rposition(|sample| sample.abs() >= silence_threshold)
+            .map(|idx| (idx as u64 + 1).min(total_frames))
+            .unwrap_or(unit.source.end_frame);
+
+        let mut refined = unit.source.clone();
+        let candidate_start = first_active
+            .saturating_sub(pre_roll_frames)
+            .max(refined.start_frame)
+            .min(refined.anchor_frame);
+        refined.start_frame = snap_to_zero_crossing(
+            &samples,
+            candidate_start,
+            0,
+            refined.anchor_frame,
+            zc_window_frames,
+        );
+
+        let anchor_max = refined
+            .fixed_end_frame
+            .min(refined.end_frame.saturating_sub(1))
+            .min(
+                refined
+                    .sustain
+                    .as_ref()
+                    .map(|s| s.start_frame)
+                    .unwrap_or(refined.fixed_end_frame),
+            );
+        refined.anchor_frame = snap_to_zero_crossing(
+            &samples,
+            refined.anchor_frame,
+            refined.start_frame,
+            anchor_max,
+            zc_window_frames,
+        );
+
+        let fixed_max = refined
+            .sustain
+            .as_ref()
+            .map(|s| s.start_frame)
+            .unwrap_or(refined.end_frame);
+        refined.fixed_end_frame = snap_to_zero_crossing(
+            &samples,
+            refined.fixed_end_frame.max(refined.anchor_frame),
+            refined.anchor_frame,
+            fixed_max,
+            zc_window_frames,
+        );
+
+        let min_end = refined
+            .release_start_frame
+            .map(|r| r.saturating_add(1))
+            .or_else(|| refined.sustain.as_ref().map(|s| s.end_frame))
+            .unwrap_or(refined.fixed_end_frame)
+            .max(refined.anchor_frame.saturating_add(1));
+        let candidate_end = last_active
+            .saturating_add(tail_frames)
+            .min(refined.end_frame)
+            .max(min_end)
+            .min(total_frames);
+        refined.end_frame = snap_to_zero_crossing(
+            &samples,
+            candidate_end,
+            min_end,
+            total_frames,
+            zc_window_frames,
+        );
+
+        self.set_source_region(layer_id, unit_id, refined.clone())?;
+        Ok(refined)
+    }
+
+    /// Run `auto_refine_unit_boundaries` on all unreviewed units in `layer_id`.
+    /// Returns the number of units whose source region was modified.
+    pub fn batch_auto_refine_unreviewed_units(&mut self, layer_id: &str) -> Result<usize, String> {
+        let unreviewed: Vec<(String, SourceRegion)> = self
+            .layers
+            .iter()
+            .find(|(layer, _)| layer.id == layer_id)
+            .ok_or_else(|| format!("unknown layer: {layer_id}"))?
+            .1
+            .units
+            .iter()
+            .filter(|unit| !unit.quality.reviewed)
+            .map(|unit| (unit.id.clone(), unit.source.clone()))
+            .collect();
+        let mut modified = 0usize;
+        for (unit_id, before) in unreviewed {
+            let after = self.auto_refine_unit_boundaries(layer_id, &unit_id)?;
+            if after != before {
+                modified += 1;
+            }
+        }
+        Ok(modified)
+    }
+
     fn push_edit(&mut self, edit: UnitAuthoringEdit) {
         self.undo.push(edit);
         if self.undo.len() > 100 {
@@ -871,6 +1022,59 @@ fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> Result<(), S
     let bytes =
         serde_json::to_vec_pretty(value).map_err(|e| format!("cannot serialize JSON: {e}"))?;
     super::atomic_write(path, &bytes)
+}
+
+fn snap_to_zero_crossing(
+    samples: &[f32],
+    target_frame: u64,
+    min_frame: u64,
+    max_frame: u64,
+    window_frames: u64,
+) -> u64 {
+    if min_frame >= max_frame || samples.is_empty() {
+        return target_frame.clamp(min_frame, max_frame.max(min_frame));
+    }
+    let clamped_target = target_frame.clamp(min_frame, max_frame);
+    let search_start = clamped_target.saturating_sub(window_frames).max(min_frame);
+    let search_end = clamped_target
+        .saturating_add(window_frames)
+        .min(max_frame)
+        .min((samples.len() as u64).saturating_sub(1));
+    if search_start >= search_end {
+        return clamped_target;
+    }
+
+    let mut best_zc: Option<(u64, u64)> = None;
+    let mut best_min_amp: (u64, f32) = (
+        clamped_target,
+        samples
+            .get(clamped_target as usize)
+            .copied()
+            .unwrap_or(1.0)
+            .abs(),
+    );
+    for frame in search_start..=search_end {
+        let idx = frame as usize;
+        let amp = samples[idx].abs();
+        if amp < best_min_amp.1 {
+            best_min_amp = (frame, amp);
+        }
+        if idx + 1 < samples.len() && (samples[idx] * samples[idx + 1] <= 0.0) {
+            let candidate = if samples[idx].abs() <= samples[idx + 1].abs() {
+                frame
+            } else {
+                (frame + 1).min(max_frame)
+            };
+            let dist = candidate.abs_diff(clamped_target);
+            if best_zc.is_none_or(|(_, best_dist)| dist < best_dist) {
+                best_zc = Some((candidate, dist));
+            }
+        }
+    }
+    best_zc
+        .map(|(frame, _)| frame)
+        .unwrap_or(best_min_amp.0)
+        .clamp(min_frame, max_frame)
 }
 
 fn reachable_files(bank: &NativeBank) -> Result<Vec<(String, PathBuf)>, String> {
@@ -1403,5 +1607,39 @@ mod tests {
         assert_eq!(reopened.layers[0].1.units[0].source.anchor_frame, 5_100);
         drop(editing);
         assert!(!workspace.exists());
+    }
+
+    #[test]
+    fn batch_review_and_auto_refine_boundaries_preserve_ordering_and_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = project(root.path());
+        wav(&root.path().join("audio/take1.wav"), 800);
+        p.save_to_dir(root.path()).unwrap();
+
+        let refined = p
+            .auto_refine_unit_boundaries("natural-c4", "a-natural-c4")
+            .unwrap();
+        assert!(refined.start_frame <= refined.anchor_frame);
+        assert!(refined.anchor_frame <= refined.fixed_end_frame);
+        assert!(refined.fixed_end_frame < refined.end_frame);
+
+        let count = p
+            .batch_set_layer_units_reviewed("natural-c4", true)
+            .unwrap();
+        assert_eq!(count, 1);
+        assert!(
+            p.unit("natural-c4", "a-natural-c4")
+                .unwrap()
+                .quality
+                .reviewed
+        );
+
+        assert!(p.undo().unwrap());
+        assert!(
+            !p.unit("natural-c4", "a-natural-c4")
+                .unwrap()
+                .quality
+                .reviewed
+        );
     }
 }

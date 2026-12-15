@@ -13,6 +13,9 @@ pub(super) fn draw(
             let mut close_window = false;
             let mut modal_note_changed = false;
             let note = &mut notes[prop_idx];
+            let original_note = note.clone();
+            let mut properties_pointer_down = false;
+            let mut properties_text_focused = false;
             ui.ctx().show_viewport_immediate(
                 egui::ViewportId::from_hash_of("note_properties_native_viewport"),
                 egui::ViewportBuilder::default()
@@ -24,6 +27,22 @@ pub(super) fn draw(
                     .with_inner_size([340.0, 430.0])
                     .with_min_inner_size([300.0, 350.0]),
                 |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
+                    if !crate::gui::history::text_edit_has_focus(ctx) {
+                        if let Some(action) = crate::gui::history::history_shortcut(ctx) {
+                            crate::gui::history::consume_history_shortcut(ctx);
+                            match action {
+                                crate::gui::history::HistoryAction::Undo => {
+                                    state.request_undo = true
+                                }
+                                crate::gui::history::HistoryAction::Redo => {
+                                    state.request_redo = true
+                                }
+                            }
+                        }
+                    }
+                    properties_pointer_down =
+                        ctx.input(|i| i.pointer.primary_down() || i.pointer.secondary_down());
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.heading(
                             egui::RichText::new(format!(
@@ -193,6 +212,7 @@ pub(super) fn draw(
                             }
                         });
                     });
+                    properties_text_focused = crate::gui::history::text_edit_has_focus(ctx);
                     if ctx.input(|i| i.viewport().close_requested()) {
                         close_window = true;
                     }
@@ -200,7 +220,14 @@ pub(super) fn draw(
             );
 
             if modal_note_changed {
+                state
+                    .property_edit_snapshot
+                    .get_or_insert((prop_idx, original_note));
                 state.continuous_edit_dirty = true;
+            }
+            if state.property_edit_snapshot.is_some()
+                && ((!properties_pointer_down && !properties_text_focused) || close_window)
+            {
                 on_note_changed();
             }
 

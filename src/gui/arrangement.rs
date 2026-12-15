@@ -1,18 +1,221 @@
+pub mod horizontal;
 pub mod vertical;
 use crate::gui::piano_roll::state::ArrangementMeterState;
 use crate::gui::theme::ThemeConfig;
 use crate::project::model::{UTrack, UVoicePart, UWavePart};
-use eframe::egui::{self, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Rounding, Stroke, Vec2};
+pub use horizontal::draw_arrangement_view;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-pub use vertical::draw_arrangement_view;
+
+pub(super) const DAW_TRACK_PALETTE: &[[u8; 3]] = &[
+    [70, 160, 225],  // Azul estúdio
+    [85, 190, 115],  // Verde esmeralda
+    [225, 125, 55],  // Âmbar / Laranja
+    [170, 110, 215], // Púrpura / Violeta
+    [230, 90, 130],  // Rosa coral
+    [45, 185, 175],  // Turquesa / Ciano
+    [220, 185, 65],  // Ouro / Amarelo
+    [225, 60, 75],   // Vermelho / Escarlate
+];
+
+pub(super) fn track_accent_color(index: usize, theme: &ThemeConfig) -> Color32 {
+    let palette = [
+        theme.accent_c32(),
+        Color32::from_rgb(70, 160, 225),  // Azul estúdio
+        Color32::from_rgb(225, 125, 55),  // Âmbar / Laranja
+        Color32::from_rgb(85, 190, 115),  // Verde sálvia
+        Color32::from_rgb(170, 110, 215), // Púrpura
+        Color32::from_rgb(230, 90, 130),  // Rosa coral
+        Color32::from_rgb(45, 185, 175),  // Turquesa
+        Color32::from_rgb(220, 185, 65),  // Ouro
+    ];
+    palette[index % palette.len()]
+}
+
+pub(super) fn track_color(track: &UTrack, index: usize, theme: &ThemeConfig) -> Color32 {
+    if let Some([r, g, b]) = track.color_rgb {
+        Color32::from_rgb(r, g, b)
+    } else {
+        track_accent_color(index, theme)
+    }
+}
+
+pub(super) fn format_time_sec_min(ms: f64) -> String {
+    let total_secs = (ms / 1000.0).max(0.0);
+    if total_secs < 60.0 {
+        format!("{:.1}s", total_secs)
+    } else {
+        let mins = (total_secs / 60.0).floor() as u32;
+        let secs = total_secs % 60.0;
+        format!("{:02}:{:04.1}", mins, secs)
+    }
+}
+
+pub(super) fn draw_color_palette(ui: &mut egui::Ui, current: &mut Option<[u8; 3]>) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for &color in DAW_TRACK_PALETTE {
+            let c32 = Color32::from_rgb(color[0], color[1], color[2]);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+            ui.painter().rect_filled(rect, Rounding::same(3.0), c32);
+            let is_cur = *current == Some(color);
+            if is_cur {
+                ui.painter().rect_stroke(
+                    rect.expand(1.5),
+                    Rounding::same(4.0),
+                    Stroke::new(1.5_f32, Color32::WHITE),
+                );
+            } else if resp.hovered() {
+                ui.painter().rect_stroke(
+                    rect.expand(1.0),
+                    Rounding::same(4.0),
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(200)),
+                );
+            }
+            if resp.clicked() {
+                *current = Some(color);
+                changed = true;
+            }
+        }
+    });
+    if current.is_some() && ui.button("Restaurar cor padrão").clicked() {
+        *current = None;
+        changed = true;
+    }
+    changed
+}
+
+pub(super) fn draw_track_mute_btn(ui: &mut egui::Ui, mute: &mut bool, theme: &ThemeConfig) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), egui::Sense::click());
+    if response.clicked() {
+        *mute = !*mute;
+    }
+    let is_hovered = response.hovered();
+    let (bg, text_color, stroke) = if *mute {
+        (
+            Color32::from_rgb(215, 55, 55),
+            Color32::WHITE,
+            Stroke::new(1.0_f32, Color32::from_rgb(245, 110, 110)),
+        )
+    } else if is_hovered {
+        (
+            theme.bg_canvas_c32().linear_multiply(1.3),
+            theme.text_primary_c32(),
+            Stroke::new(1.0_f32, theme.grid_line_sub_c32()),
+        )
+    } else {
+        (
+            theme.bg_canvas_c32(),
+            theme.text_muted_c32(),
+            Stroke::new(1.0_f32, theme.grid_line_sub_c32().gamma_multiply(0.6)),
+        )
+    };
+    ui.painter().rect_filled(rect, Rounding::same(3.0), bg);
+    ui.painter().rect_stroke(rect, Rounding::same(3.0), stroke);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "M",
+        egui::FontId::proportional(11.0),
+        text_color,
+    );
+    response.clicked()
+}
+
+pub(super) fn draw_track_solo_btn(ui: &mut egui::Ui, solo: &mut bool, theme: &ThemeConfig) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), egui::Sense::click());
+    if response.clicked() {
+        *solo = !*solo;
+    }
+    let is_hovered = response.hovered();
+    let (bg, text_color, stroke) = if *solo {
+        (
+            Color32::from_rgb(235, 185, 45),
+            Color32::from_rgb(20, 20, 20),
+            Stroke::new(1.0_f32, Color32::from_rgb(255, 220, 90)),
+        )
+    } else if is_hovered {
+        (
+            theme.bg_canvas_c32().linear_multiply(1.3),
+            theme.text_primary_c32(),
+            Stroke::new(1.0_f32, theme.grid_line_sub_c32()),
+        )
+    } else {
+        (
+            theme.bg_canvas_c32(),
+            theme.text_muted_c32(),
+            Stroke::new(1.0_f32, theme.grid_line_sub_c32().gamma_multiply(0.6)),
+        )
+    };
+    ui.painter().rect_filled(rect, Rounding::same(3.0), bg);
+    ui.painter().rect_stroke(rect, Rounding::same(3.0), stroke);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "S",
+        egui::FontId::proportional(11.0),
+        text_color,
+    );
+    response.clicked()
+}
+
+pub(super) fn draw_vu_meter_led(
+    ui: &mut egui::Ui,
+    level: f32,
+    peak: f32,
+    width: f32,
+    theme: &ThemeConfig,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(20.0), 10.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, Rounding::same(2.0), theme.bg_canvas_c32());
+    painter.rect_stroke(
+        rect,
+        Rounding::same(2.0),
+        Stroke::new(0.5_f32, theme.grid_line_sub_c32().gamma_multiply(0.6)),
+    );
+
+    let inner = rect.shrink(1.0);
+    let level_clamp = level.clamp(0.0, 1.0);
+    if level_clamp > 0.005 {
+        let fill_w = inner.width() * level_clamp;
+        let seg_rect = Rect::from_min_size(inner.min, Vec2::new(fill_w, inner.height()));
+        let color = if level_clamp < 0.70 {
+            Color32::from_rgb(90, 195, 110)
+        } else if level_clamp < 0.90 {
+            Color32::from_rgb(230, 190, 50)
+        } else {
+            Color32::from_rgb(235, 70, 70)
+        };
+        painter.rect_filled(seg_rect, Rounding::same(1.5), color);
+    }
+
+    let peak_clamp = peak.clamp(0.0, 1.0);
+    if peak_clamp > 0.01 {
+        let peak_x =
+            (inner.left() + inner.width() * peak_clamp).clamp(inner.left(), inner.right() - 1.5);
+        let peak_color = if peak_clamp >= 0.95 {
+            Color32::from_rgb(255, 60, 60)
+        } else {
+            Color32::from_rgb(240, 240, 240)
+        };
+        painter.line_segment(
+            [
+                Pos2::new(peak_x, inner.top()),
+                Pos2::new(peak_x, inner.bottom()),
+            ],
+            Stroke::new(1.5_f32, peak_color),
+        );
+    }
+}
 
 #[derive(Debug)]
-struct WaveformPreview {
-    bucket_ms: f64,
-    duration_ms: f64,
-    peaks: Vec<(f32, f32)>,
+pub(super) struct WaveformPreview {
+    pub(super) bucket_ms: f64,
+    pub(super) duration_ms: f64,
+    pub(super) peaks: Vec<(f32, f32)>,
 }
 
 struct CachedWaveform {
@@ -23,17 +226,15 @@ struct CachedWaveform {
 
 type WaveformCache = HashMap<String, CachedWaveform>;
 
-#[cfg(test)]
-fn horizontal_gesture_delta(delta: Vec2, shift: bool) -> f32 {
+pub(super) fn horizontal_gesture_delta(delta: Vec2, shift: bool) -> f32 {
     delta.x + if shift { delta.y } else { 0.0 }
 }
 
-#[allow(dead_code)]
-fn move_clip_by_frame_delta(position_ms: f64, delta_x: f32, px_per_ms: f32) -> f64 {
+pub(super) fn move_clip_by_frame_delta(position_ms: f64, delta_x: f32, px_per_ms: f32) -> f64 {
     (position_ms + (delta_x / px_per_ms.max(f32::EPSILON)) as f64).max(0.0)
 }
 
-fn move_track_and_remap_parts(
+pub(super) fn move_track_and_remap_parts(
     tracks: &mut Vec<UTrack>,
     parts: &mut [UVoicePart],
     wave_parts: &mut [UWavePart],
@@ -62,7 +263,7 @@ fn move_track_and_remap_parts(
     true
 }
 
-fn remap_track_index(index: usize, from: usize, to: usize) -> usize {
+pub(super) fn remap_track_index(index: usize, from: usize, to: usize) -> usize {
     if index == from {
         return to;
     }
@@ -75,7 +276,7 @@ fn remap_track_index(index: usize, from: usize, to: usize) -> usize {
     index
 }
 
-fn audio_part_level(wave: &UWavePart, track: &UTrack, playhead_ms: f64) -> Option<f32> {
+pub(super) fn audio_part_level(wave: &UWavePart, track: &UTrack, playhead_ms: f64) -> Option<f32> {
     let duration = wave.duration_ms.max(0.0);
     if duration <= 0.0
         || playhead_ms < wave.position_ms
@@ -90,11 +291,92 @@ fn audio_part_level(wave: &UWavePart, track: &UTrack, playhead_ms: f64) -> Optio
     let (low, high) = *preview
         .peaks
         .get(bucket.min(preview.peaks.len().saturating_sub(1)))?;
-    let linear_gain = 10.0f32.powf(((wave.volume_db + track.volume_db) as f32) / 20.0);
+    let linear_gain =
+        10.0f32.powf(((wave.volume_db + track.volume_db_at_ms(playhead_ms)) as f32) / 20.0);
     Some((low.abs().max(high.abs()) * linear_gain).clamp(0.0, 1.0))
 }
 
-fn cached_waveform(path: &str) -> Option<Arc<WaveformPreview>> {
+pub(super) fn draw_track_bus_and_automation_controls(
+    ui: &mut egui::Ui,
+    track: &mut UTrack,
+    track_index: usize,
+    playhead_ms: f64,
+    theme: &ThemeConfig,
+) -> bool {
+    let mut changed = false;
+    let current_bus = track.bus_group.as_deref().unwrap_or("Master").to_string();
+    let auto_count = track.volume_automation.len() + track.pan_automation.len();
+    let has_routing_or_auto = track.bus_group.is_some() || auto_count > 0;
+    let menu_label = if has_routing_or_auto { "⋯•" } else { "⋯" };
+    let menu_color = if has_routing_or_auto {
+        theme.accent_c32()
+    } else {
+        theme.text_muted_c32()
+    };
+
+    ui.menu_button(
+        egui::RichText::new(menu_label).size(9.5).color(menu_color),
+        |ui| {
+            ui.set_min_width(180.0);
+            ui.label(
+                egui::RichText::new(format!("Subgrupo / Bus ({current_bus})"))
+                    .strong()
+                    .size(10.0),
+            );
+            for (value, label) in [
+                (None, "Master"),
+                (Some("Lead"), "Lead"),
+                (Some("Harmony"), "Harmony"),
+                (Some("Backing"), "Backing"),
+                (Some("Inst"), "Inst"),
+            ] {
+                if ui
+                    .selectable_label(track.bus_group.as_deref() == value, label)
+                    .clicked()
+                {
+                    track.bus_group = value.map(String::from);
+                    changed = true;
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            ui.label(
+                egui::RichText::new(format!("Automação ({auto_count} pts)"))
+                    .strong()
+                    .size(10.0),
+            );
+            if ui.button("Gravar ponto de Volume/Pan na agulha").clicked() {
+                let t = playhead_ms.max(0.0);
+                track
+                    .volume_automation
+                    .retain(|pt| (pt.time_offset_ms - t).abs() > 5.0);
+                track
+                    .volume_automation
+                    .push(crate::project::model::UExpressionPoint {
+                        time_offset_ms: t,
+                        value: 0.0,
+                    });
+                track
+                    .volume_automation
+                    .sort_by(|a, b| a.time_offset_ms.total_cmp(&b.time_offset_ms));
+                changed = true;
+                ui.close_menu();
+            }
+            if auto_count > 0 && ui.button("Limpar automação da faixa").clicked() {
+                track.volume_automation.clear();
+                track.pan_automation.clear();
+                changed = true;
+                ui.close_menu();
+            }
+            let _ = track_index;
+        },
+    )
+    .response
+    .on_hover_text(format!("Bus: {current_bus} · Automação: {auto_count} pts"));
+    changed
+}
+
+pub(super) fn cached_waveform(path: &str) -> Option<Arc<WaveformPreview>> {
     static CACHE: OnceLock<Mutex<WaveformCache>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let now = Instant::now();

@@ -5,9 +5,101 @@ use crate::formats::UstFormat;
 use crate::formats::UstxFormat;
 use crate::formats::VsqxFormat;
 use crate::gui::KamafeuStudioApp;
+use std::path::Path;
 use web_time::Instant;
 
 impl KamafeuStudioApp {
+    /// Add the voice/audio tracks from an interchange document to the current
+    /// arrangement while keeping its tempo, markers and project identity.
+    pub fn import_tracks_from_path(&mut self, path: &Path) {
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let loaded = match extension.as_str() {
+            "aps" => crate::formats::ApsFormat::load_file(path),
+            "ust" => UstFormat::load_file(path),
+            "ustx" => UstxFormat::load_file(path),
+            "mid" | "midi" => MidiFormat::load_file(path),
+            "vsq" | "vsqx" => VsqxFormat::load_file(path),
+            "svp" => SvpFormat::load_file(path),
+            "ufdata" | "json" => UfdataFormat::load_file(path),
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("formato não suportado: .{extension}"),
+            )
+            .into()),
+        };
+        let mut imported = match loaded {
+            Ok(project) => project,
+            Err(error) => {
+                self.transport_state.status_message = format!("Erro ao importar faixas: {error}");
+                return;
+            }
+        };
+        imported.imported_phoneme_policy = self.imported_phoneme_policy;
+        if imported.imported_phoneme_policy
+            == crate::project::model::ImportedPhonemePolicy::Recalculate
+        {
+            imported.recalculate_imported_phonemes();
+        }
+        imported.normalize();
+        let voice_count = imported.parts.len();
+        let wave_count = imported.wave_parts.len();
+        if voice_count == 0 && wave_count == 0 {
+            self.transport_state.status_message =
+                "O arquivo não contém faixas para importar.".into();
+            return;
+        }
+
+        self.push_history();
+        let track_offset = self.project.tracks.len();
+        let source_name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Importado");
+        let source_track_count = imported.tracks.len();
+        for (index, track) in imported.tracks.into_iter().enumerate() {
+            let mut track = track;
+            if track.name.trim().is_empty() || track.name.starts_with("Track ") {
+                track.name = if source_track_count == 1 {
+                    source_name.to_string()
+                } else {
+                    format!("{source_name} {}", index + 1)
+                };
+            }
+            self.project.tracks.push(track);
+        }
+        for mut part in imported.parts {
+            part.track_index += track_offset;
+            self.project.parts.push(part);
+        }
+        for mut wave in imported.wave_parts {
+            wave.track_index += track_offset;
+            self.project.wave_parts.push(wave);
+        }
+        let new_track_count = self.project.tracks.len() - track_offset;
+        self.active_track_index = track_offset;
+        self.is_dirty = true;
+        self.transport_state.status_message = format!(
+            "Importadas {new_track_count} faixa(s) de {source_name} ({voice_count} parte(s) vocal(is), {wave_count} áudio)."
+        );
+    }
+
+    pub fn import_tracks_dialog(&mut self) {
+        if let Some(path) = crate::dialogs::FileDialog::new()
+            .set_title("Importar como Faixas Adicionais")
+            .add_filter(
+                "Projetos e sequências (*.aps, *.ust, *.ustx, *.mid, *.midi, *.vsq, *.vsqx, *.svp, *.ufdata, *.json)",
+                &["aps", "ust", "ustx", "mid", "midi", "vsq", "vsqx", "svp", "ufdata", "json"],
+            )
+            .pick_file()
+        {
+            self.import_tracks_from_path(&path);
+        }
+    }
+
     pub fn export_midi_dialog(&mut self) {
         self.sync_project_meta_before_save();
         if let Some(path) = crate::dialogs::FileDialog::new()

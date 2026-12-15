@@ -9,10 +9,7 @@ impl KamafeuStudioApp {
                 .button(lang.tr("Desfazer (Ctrl+Z / Cmd+Z)", "Undo (Ctrl+Z / Cmd+Z)"))
                 .clicked()
             {
-                self.pending_edit_snapshot = None;
-                if let Some(prev) = self.undo_manager.undo(self.project.clone()) {
-                    self.project = prev;
-                }
+                self.apply_project_history(ui.ctx(), crate::gui::history::HistoryAction::Undo);
                 ui.close_menu();
             }
             if ui
@@ -22,10 +19,7 @@ impl KamafeuStudioApp {
                 ))
                 .clicked()
             {
-                self.pending_edit_snapshot = None;
-                if let Some(next) = self.undo_manager.redo(self.project.clone()) {
-                    self.project = next;
-                }
+                self.apply_project_history(ui.ctx(), crate::gui::history::HistoryAction::Redo);
                 ui.close_menu();
             }
             ui.separator();

@@ -5,11 +5,64 @@ use eframe::egui::Key;
 
 impl KamafeuStudioApp {
     pub(super) fn update_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
+        crate::gui::history::normalize_text_history_shortcuts(ctx);
+        let text_has_focus = crate::gui::history::text_edit_has_focus(ctx);
+        // An untouched inline editor (for example the next note after Tab)
+        // must not swallow undo for the lyric just committed on the previous note.
+        let inline_is_clean = self
+            .piano_roll_state
+            .editing_lyric_index
+            .and_then(|i| self.current_notes().get(i))
+            .is_some_and(|note| self.piano_roll_state.lyric_buffer == note.lyric)
+            || self
+                .piano_roll_state
+                .editing_phoneme_index
+                .and_then(|(note, phone)| {
+                    self.piano_roll_state
+                        .note_phonemes_cache
+                        .get(note)
+                        .and_then(|phones| phones.get(phone))
+                })
+                .is_some_and(|phone| self.piano_roll_state.phoneme_buffer == phone.alias);
+        let inline_text = if self.piano_roll_state.editing_lyric_index.is_some() {
+            &self.piano_roll_state.lyric_buffer
+        } else {
+            &self.piano_roll_state.phoneme_buffer
+        };
+        let local_redo_available =
+            ctx.memory(|memory| memory.focused())
+                .and_then(|id| egui::text_edit::TextEditState::load(ctx, id))
+                .is_some_and(|state| {
+                    let cursor = state.cursor.char_range().unwrap_or_else(|| {
+                        egui::text::CCursorRange::one(egui::text::CCursor::new(0))
+                    });
+                    state.undoer().has_redo(&(cursor, inline_text.clone()))
+                });
+        let incoming_text = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
+                )
+            })
+        });
+        if !text_has_focus || (inline_is_clean && !incoming_text) {
+            if let Some(action) = crate::gui::history::history_shortcut(ctx) {
+                if !(text_has_focus
+                    && local_redo_available
+                    && action == crate::gui::history::HistoryAction::Redo)
+                {
+                    crate::gui::history::consume_history_shortcut(ctx);
+                    self.apply_project_history(ctx, action);
+                    return;
+                }
+            }
+        }
         let is_editing_lyric = self.piano_roll_state.editing_lyric_index.is_some();
         // Text widgets own the keyboard whenever they have focus. Checking
         // this before dispatching any shortcut prevents ordinary typed keys,
         // Backspace, and Space from leaking into editor commands.
-        if is_editing_lyric || ctx.wants_keyboard_input() {
+        if is_editing_lyric || text_has_focus {
             return;
         }
 
@@ -43,8 +96,7 @@ impl KamafeuStudioApp {
         let is_editing_lyric = self.piano_roll_state.editing_lyric_index.is_some();
 
         if !is_editing_lyric {
-            let mut do_undo = false;
-            let mut do_redo = false;
+            let mut do_delete_annotation = false;
             let mut do_cut = false;
             let mut do_copy = false;
             let mut do_paste = false;
@@ -78,17 +130,6 @@ impl KamafeuStudioApp {
             ctx.input(|i| {
                 let has_cmd_or_ctrl = i.modifiers.command || i.modifiers.ctrl;
 
-                if has_cmd_or_ctrl && i.key_pressed(Key::Z) {
-                    if i.modifiers.shift {
-                        do_redo = true;
-                    } else {
-                        do_undo = true;
-                    }
-                }
-                if has_cmd_or_ctrl && i.key_pressed(Key::Y) {
-                    do_redo = true;
-                }
-
                 if has_cmd_or_ctrl && i.key_pressed(Key::N) {
                     do_new = true;
                 } else if i.key_pressed(Key::N) || i.key_pressed(Key::Num2) {
@@ -114,21 +155,26 @@ impl KamafeuStudioApp {
                 {
                     self.piano_roll_state.active_tool = EditTool::Annotation;
                 }
+                if i.key_pressed(Key::Num8) {
+                    self.piano_roll_state.active_tool = EditTool::Chord;
+                }
+                if i.key_pressed(Key::Num9) {
+                    self.piano_roll_state.active_tool = EditTool::Audition;
+                }
 
                 // Atalhos de Loop In / Out com I/O ou [/]
-                if (!has_cmd_or_ctrl && i.key_pressed(Key::I))
-                    || i.key_pressed(Key::OpenBracket)
-                {
+                if (!has_cmd_or_ctrl && i.key_pressed(Key::I)) || i.key_pressed(Key::OpenBracket) {
                     let playhead = self.piano_roll_state.playhead_ms;
-                    self.piano_roll_state.loop_start_ms = playhead.min(self.piano_roll_state.loop_end_ms - 20.0).max(0.0);
+                    self.piano_roll_state.loop_start_ms = playhead
+                        .min(self.piano_roll_state.loop_end_ms - 20.0)
+                        .max(0.0);
                     self.piano_roll_state.loop_enabled = true;
                     self.transport_state.loop_enabled = true;
                 }
-                if (!has_cmd_or_ctrl && i.key_pressed(Key::O))
-                    || i.key_pressed(Key::CloseBracket)
-                {
+                if (!has_cmd_or_ctrl && i.key_pressed(Key::O)) || i.key_pressed(Key::CloseBracket) {
                     let playhead = self.piano_roll_state.playhead_ms;
-                    self.piano_roll_state.loop_end_ms = playhead.max(self.piano_roll_state.loop_start_ms + 20.0);
+                    self.piano_roll_state.loop_end_ms =
+                        playhead.max(self.piano_roll_state.loop_start_ms + 20.0);
                     self.piano_roll_state.loop_enabled = true;
                     self.transport_state.loop_enabled = true;
                 }
@@ -140,7 +186,11 @@ impl KamafeuStudioApp {
                 }
 
                 // Ctrl+L: Define o Loop exatamente para cobrir as notas selecionadas
-                if has_cmd_or_ctrl && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::L) {
+                if has_cmd_or_ctrl
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt
+                    && i.key_pressed(Key::L)
+                {
                     if let Some(part) = self.project.parts.get(self.active_track_index) {
                         let selected_notes: Vec<&crate::project::model::UNote> = self
                             .piano_roll_state
@@ -149,8 +199,14 @@ impl KamafeuStudioApp {
                             .filter_map(|&idx| part.notes.get(idx))
                             .collect();
                         if !selected_notes.is_empty() {
-                            let min_pos = selected_notes.iter().map(|n| n.position_ms).fold(f64::INFINITY, f64::min);
-                            let max_end = selected_notes.iter().map(|n| n.position_ms + n.duration_ms).fold(f64::NEG_INFINITY, f64::max);
+                            let min_pos = selected_notes
+                                .iter()
+                                .map(|n| n.position_ms)
+                                .fold(f64::INFINITY, f64::min);
+                            let max_end = selected_notes
+                                .iter()
+                                .map(|n| n.position_ms + n.duration_ms)
+                                .fold(f64::NEG_INFINITY, f64::max);
                             if max_end > min_pos {
                                 self.piano_roll_state.loop_start_ms = min_pos;
                                 self.piano_roll_state.loop_end_ms = max_end;
@@ -164,17 +220,25 @@ impl KamafeuStudioApp {
                 // Ctrl+G: Alterna ciclicamente o Grid Snap (Auto -> 1/16 -> 1/8 -> 1/4 -> Freeform)
                 if has_cmd_or_ctrl && i.key_pressed(Key::G) {
                     self.transport_state.grid_snap = match self.transport_state.grid_snap {
-                        crate::gui::types::GridSnapOption::Auto => crate::gui::types::GridSnapOption::Snap1_16,
-                        crate::gui::types::GridSnapOption::Snap1_16 => crate::gui::types::GridSnapOption::Snap1_8,
-                        crate::gui::types::GridSnapOption::Snap1_8 => crate::gui::types::GridSnapOption::Snap1_4,
-                        crate::gui::types::GridSnapOption::Snap1_4 => crate::gui::types::GridSnapOption::Freeform,
+                        crate::gui::types::GridSnapOption::Auto => {
+                            crate::gui::types::GridSnapOption::Snap1_16
+                        }
+                        crate::gui::types::GridSnapOption::Snap1_16 => {
+                            crate::gui::types::GridSnapOption::Snap1_8
+                        }
+                        crate::gui::types::GridSnapOption::Snap1_8 => {
+                            crate::gui::types::GridSnapOption::Snap1_4
+                        }
+                        crate::gui::types::GridSnapOption::Snap1_4 => {
+                            crate::gui::types::GridSnapOption::Freeform
+                        }
                         _ => crate::gui::types::GridSnapOption::Auto,
                     };
                 }
 
                 // Alt+D: Limpa a última anotação ou desenho
                 if i.modifiers.alt && i.key_pressed(Key::D) {
-                    self.project.annotations.pop();
+                    do_delete_annotation = true;
                 }
 
                 if i.key_pressed(Key::L)
@@ -420,19 +484,9 @@ impl KamafeuStudioApp {
                 self.piano_roll_state.selected_note_index = None;
             }
 
-            if do_undo {
-                self.pending_edit_snapshot = None;
-                if let Some(prev) = self.undo_manager.undo(self.project.clone()) {
-                    self.project = prev;
-                    self.transport_state.status_message = "Desfeito (Undo)".to_string();
-                }
-            }
-            if do_redo {
-                self.pending_edit_snapshot = None;
-                if let Some(next) = self.undo_manager.redo(self.project.clone()) {
-                    self.project = next;
-                    self.transport_state.status_message = "Refeito (Redo)".to_string();
-                }
+            if do_delete_annotation && !self.project.annotations.is_empty() {
+                self.push_history();
+                self.project.annotations.pop();
             }
             if do_cut {
                 self.cut_selected_notes();

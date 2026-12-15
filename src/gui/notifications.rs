@@ -175,10 +175,15 @@ impl KamafeuStudioApp {
         .filter_map(|id| ctx.data(|d| d.get_temp(*id)))
         .collect();
 
-        let anchor_pos = if let (Some(first), Some(last)) = (btn_rects.first(), btn_rects.last()) {
-            egui::pos2((first.min.x + last.max.x) * 0.5, last.max.y + 10.0)
+        // Panel toggles now live in the vertical navigation rail on the right
+        // edge, so the bubble sits to the left of it and points right.
+        let anchor_pos = if let Some(first) = btn_rects.iter().copied().reduce(|a, b| a.union(b)) {
+            egui::pos2(first.min.x - 10.0, first.center().y)
         } else {
-            egui::pos2(ctx.screen_rect().center().x, 48.0)
+            egui::pos2(
+                ctx.screen_rect().right() - 60.0,
+                ctx.screen_rect().center().y,
+            )
         };
 
         let mut dismiss = false;
@@ -187,7 +192,7 @@ impl KamafeuStudioApp {
 
         egui::Area::new(egui::Id::new("panel_tips_bubble_area"))
             .fixed_pos(anchor_pos)
-            .pivot(egui::Align2::CENTER_TOP)
+            .pivot(egui::Align2::RIGHT_CENTER)
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
@@ -198,12 +203,12 @@ impl KamafeuStudioApp {
                 let shortcut_color = theme.c32_alpha(theme.semantic.warning, alpha);
                 let arrow_color = stroke_color;
 
-                // Draw upward pointing tooltip arrow pointing directly to the toggle buttons
+                // Right-pointing arrow towards the navigation rail.
                 let tip_width = 370.0;
                 let painter = ui.painter();
-                let arrow_tip = egui::pos2(anchor_pos.x, anchor_pos.y - 8.0);
-                let arrow_left = egui::pos2(anchor_pos.x - 7.0, anchor_pos.y);
-                let arrow_right = egui::pos2(anchor_pos.x + 7.0, anchor_pos.y);
+                let arrow_tip = egui::pos2(anchor_pos.x + 8.0, anchor_pos.y);
+                let arrow_left = egui::pos2(anchor_pos.x, anchor_pos.y - 7.0);
+                let arrow_right = egui::pos2(anchor_pos.x, anchor_pos.y + 7.0);
                 painter.add(egui::epaint::Shape::convex_polygon(
                     vec![arrow_tip, arrow_left, arrow_right],
                     bg_color,
@@ -271,10 +276,10 @@ impl KamafeuStudioApp {
                                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
                                 let items = [
-                                    (lang.tr("Fxs", "Trk"), "A", lang.tr("Faixas", "Tracks")),
-                                    (lang.tr("Exp", "Exp"), "Tab", lang.tr("Expressões", "Expressions")),
-                                    (lang.tr("Fon", "Pho"), "Alt+O", lang.tr("Fonemas", "Phonemes")),
-                                    (lang.tr("Ins", "Ins"), "Cmd+B", lang.tr("Inspetor", "Inspector")),
+                                    ("▤", "A", lang.tr("Faixas", "Tracks")),
+                                    ("∿", "Tab", lang.tr("Expressões", "Expressions")),
+                                    ("Aa", "Alt+O", lang.tr("Fonemas", "Phonemes")),
+                                    ("♩", "Cmd+B", lang.tr("Inspetor", "Inspector")),
                                 ];
 
                                 for (btn_name, key, desc) in items {

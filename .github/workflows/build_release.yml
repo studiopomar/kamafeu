@@ -63,7 +63,6 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             binary: kamafeu.exe
-            toolkit_binary: copaiba.exe
             archive: kamafeu-${{ github.ref_name }}-windows-x64.zip
             use_cross: false
             blocking: true
@@ -73,7 +72,6 @@ jobs:
             os: windows-latest
             target: aarch64-pc-windows-msvc
             binary: kamafeu.exe
-            toolkit_binary: copaiba.exe
             archive: kamafeu-${{ github.ref_name }}-windows-arm64.zip
             use_cross: false
             blocking: false
@@ -83,7 +81,6 @@ jobs:
             os: windows-latest
             target: i686-pc-windows-msvc
             binary: kamafeu.exe
-            toolkit_binary: copaiba.exe
             archive: kamafeu-${{ github.ref_name }}-windows-x86.zip
             use_cross: false
             blocking: false
@@ -93,7 +90,6 @@ jobs:
             os: macos-15
             target: aarch64-apple-darwin
             binary: kamafeu
-            toolkit_binary: copaiba
             archive: kamafeu-${{ github.ref_name }}-macos-arm64.dmg
             use_cross: false
             blocking: true
@@ -102,7 +98,6 @@ jobs:
             os: macos-15-intel
             target: x86_64-apple-darwin
             binary: kamafeu
-            toolkit_binary: copaiba
             archive: kamafeu-${{ github.ref_name }}-macos-x86_64.dmg
             use_cross: false
             blocking: true
@@ -111,7 +106,6 @@ jobs:
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             binary: kamafeu
-            toolkit_binary: copaiba
             archive: kamafeu-${{ github.ref_name }}-linux-x64.tar.gz
             use_cross: false
             blocking: true
@@ -120,7 +114,6 @@ jobs:
             os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             binary: kamafeu
-            toolkit_binary: copaiba
             archive: kamafeu-${{ github.ref_name }}-linux-arm64.tar.gz
             use_cross: true
             blocking: false
@@ -129,7 +122,6 @@ jobs:
             os: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
             binary: kamafeu
-            toolkit_binary: copaiba
             archive: kamafeu-${{ github.ref_name }}-linux-armv7.tar.gz
             use_cross: true
             blocking: false
@@ -138,7 +130,6 @@ jobs:
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             binary: kamafeu
-            toolkit_binary: copaiba
             archive: kamafeu-${{ github.ref_name }}-linux-musl-x64.tar.gz
             use_cross: true
             blocking: false
@@ -167,17 +158,7 @@ jobs:
 
       - name: Build Binary (Native)
         if: matrix.job.use_cross == false
-        run: cargo build --release --bins --target ${{ matrix.job.target }} --locked
-
-      - name: Build FTXUI terminal dashboard
-        if: matrix.job.blocking == true
-        run: |
-          cmake -S native/console_tui -B target/console-tui-build -DCMAKE_BUILD_TYPE=Release
-          cmake --build target/console-tui-build --config Release --parallel 2
-
-      - name: Test FTXUI terminal transport
-        if: matrix.job.blocking == true && matrix.job.os != 'windows-latest'
-        run: ctest --test-dir target/console-tui-build --output-on-failure
+        run: cargo build --release --bin kamafeu --target ${{ matrix.job.target }} --locked
 
       - name: Install cross
         if: matrix.job.use_cross == true
@@ -187,32 +168,21 @@ jobs:
 
       - name: Build Binary (Cross)
         if: matrix.job.use_cross == true
-        run: cross build --release --bins --target ${{ matrix.job.target }} --locked
+        run: cross build --release --bin kamafeu --target ${{ matrix.job.target }} --locked
 
-      - name: Build Bundled External Resamplers (straycat-rs & organum)
-        if: matrix.job.use_cross == false
-        run: |
-          cargo install --git https://github.com/UtaUtaUtau/straycat-rs.git --target ${{ matrix.job.target }} --root ./resamplers_dist straycat-rs
-          cargo install --git https://github.com/KakouLabs/Organum.git --target ${{ matrix.job.target }} --root ./resamplers_dist organum
 
       - name: Prepare Artifacts (Windows)
         if: matrix.job.os == 'windows-latest'
         shell: powershell
         run: |
           $bin_path = "target/${{ matrix.job.target }}/release/${{ matrix.job.binary }}"
-          $toolkit_path = "target/${{ matrix.job.target }}/release/${{ matrix.job.toolkit_binary }}"
           if (-Not (Test-Path $bin_path)) { throw "Missing Studio binary: $bin_path" }
-          if (-Not (Test-Path $toolkit_path)) { throw "Missing Copaiba binary: $toolkit_path" }
 
-          New-Item -ItemType Directory -Force -Path "package_root/resamplers"
+          New-Item -ItemType Directory -Force -Path "package_root"
           Copy-Item $bin_path -Destination "package_root/kamafeu.exe"
-          Copy-Item $toolkit_path -Destination "package_root/copaiba.exe"
-          Copy-Item "README.md", "LICENSE", "NOTICE.md" -Destination "package_root/"
+          Copy-Item "README.md", "LICENSE", "docs/legal/NOTICE.md" -Destination "package_root/"
           Copy-Item "target/tainah-package/tainah_motor.dll" -Destination "package_root/"
           Copy-Item "target/tainah-package/licenca-da-base-LGPL-3.0.txt" -Destination "package_root/"
-          if ("${{ matrix.job.blocking }}" -eq "true") {
-            Copy-Item "target/console-tui-build/bin/Release/kamafeu-tui.exe" -Destination "package_root/"
-          }
 
           # Recent `ort` builds may statically link ONNX Runtime. If a build
           # selects the dynamic variant, keep its DLL beside the executable;
@@ -224,15 +194,6 @@ jobs:
             Write-Host "No ONNX Runtime DLL found; ort is statically linked in this build."
           }
 
-          if (Test-Path "resamplers_dist/bin") {
-            Copy-Item "resamplers_dist/bin/*" -Destination "package_root/resamplers/" -Force
-          }
-          if (Test-Path "resamplers/README.md") {
-            Copy-Item "resamplers/README.md" -Destination "package_root/resamplers/" -Force
-          }
-          if (Test-Path "resamplers/licenses") {
-            Copy-Item "resamplers/licenses" -Destination "package_root/resamplers/" -Recurse -Force
-          }
 
           # Fail the release job if the packaged GUI exits immediately (for
           # example because a native DLL or graphics dependency is missing).
@@ -251,18 +212,12 @@ jobs:
         if: matrix.job.os != 'windows-latest' && matrix.job.use_cross == false
         run: |
           BIN_PATH="target/${{ matrix.job.target }}/release/${{ matrix.job.binary }}"
-          TOOLKIT_PATH="target/${{ matrix.job.target }}/release/${{ matrix.job.toolkit_binary }}"
           test -f "$BIN_PATH"
-          test -f "$TOOLKIT_PATH"
-          mkdir -p package_root/resamplers
+          mkdir -p package_root
           if [[ "${{ matrix.job.os }}" == "macos-15" || "${{ matrix.job.os }}" == "macos-15-intel" || "${{ matrix.job.os }}" == "macos-13" ]]; then
             mkdir -p package_root/Kamafeu.app/Contents/MacOS package_root/Kamafeu.app/Contents/Resources
             cp "$BIN_PATH" package_root/Kamafeu.app/Contents/MacOS/kamafeu
-            if [[ "${{ matrix.job.blocking }}" == "true" ]]; then
-              cp target/console-tui-build/bin/Release/kamafeu-tui package_root/Kamafeu.app/Contents/MacOS/
-            fi
             cp assets/icon.png package_root/Kamafeu.app/Contents/Resources/icon.png
-            cp "$TOOLKIT_PATH" package_root/copaiba
             cat > package_root/Kamafeu.app/Contents/Info.plist <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -279,12 +234,9 @@ jobs:
           PLIST
           else
             cp "$BIN_PATH" package_root/kamafeu
-            cp "$TOOLKIT_PATH" package_root/copaiba
-            if [[ "${{ matrix.job.blocking }}" == "true" ]]; then
-              cp target/console-tui-build/bin/Release/kamafeu-tui package_root/
-            fi
           fi
-          cp README.md LICENSE NOTICE.md package_root/
+          cp README.md LICENSE package_root/
+          cp docs/legal/NOTICE.md package_root/NOTICE.md
           if [[ "${{ matrix.job.os }}" == *"macos"* ]]; then
             mkdir -p package_root/Kamafeu.app/Contents/Frameworks
             cp target/tainah-package/libtainah_motor.dylib package_root/Kamafeu.app/Contents/Frameworks/
@@ -294,30 +246,8 @@ jobs:
           fi
           cp target/tainah-package/licenca-da-base-LGPL-3.0.txt package_root/
 
-          # Include compiled resamplers
-          if [ -d "resamplers_dist/bin" ]; then
-            cp resamplers_dist/bin/* package_root/resamplers/ 2>/dev/null || true
-          fi
-
-          # Include repository bundled resamplers and licenses
-          if [ -f "resamplers/README.md" ]; then
-            cp resamplers/README.md package_root/resamplers/
-          fi
-          if [ -d "resamplers/licenses" ]; then
-            cp -R resamplers/licenses package_root/resamplers/
-          fi
-          if [[ "${{ matrix.job.target }}" == "x86_64-apple-darwin" ]]; then
-            if [ -f "resamplers/macres" ]; then
-              cp resamplers/macres package_root/resamplers/
-            fi
-          fi
-
-          chmod +x package_root/copaiba
           if [ -f package_root/kamafeu ]; then chmod +x package_root/kamafeu; fi
           if [ -f package_root/Kamafeu.app/Contents/MacOS/kamafeu ]; then chmod +x package_root/Kamafeu.app/Contents/MacOS/kamafeu; fi
-          if [ -d "package_root/resamplers" ]; then
-            chmod +x package_root/resamplers/* 2>/dev/null || true
-          fi
 
           if [[ "${{ matrix.job.os }}" == *"macos"* ]]; then
             python3 scripts/release-smoke.py package_root/Kamafeu.app/Contents/MacOS/kamafeu
@@ -327,12 +257,35 @@ jobs:
             tar -czvf "${{ matrix.job.archive }}" -C package_root .
           fi
 
+      - name: Record package and executable sizes
+        if: matrix.job.use_cross == false
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          archive = pathlib.Path("${{ matrix.job.archive }}")
+          executable = pathlib.Path("package_root/kamafeu.exe")
+          if not executable.exists():
+              executable = pathlib.Path("package_root/Kamafeu.app/Contents/MacOS/kamafeu")
+          if not executable.exists():
+              executable = pathlib.Path("package_root/kamafeu")
+          report = pathlib.Path("kamafeu-${{ github.ref_name }}-${{ matrix.job.target }}-size.txt")
+          report.write_text(
+              f"download_archive_bytes={archive.stat().st_size}\n"
+              f"studio_executable_bytes={executable.stat().st_size}\n",
+              encoding="utf-8",
+          )
+          print(report.read_text(encoding="utf-8"), end="")
+          PY
+
       - name: Upload Artifact
         if: matrix.job.use_cross == false
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.job.archive }}
-          path: ${{ matrix.job.archive }}
+          path: |
+            ${{ matrix.job.archive }}
+            kamafeu-${{ github.ref_name }}-${{ matrix.job.target }}-size.txt
 
   create-release:
     name: Create GitHub Release & Notify Discord
@@ -353,7 +306,7 @@ jobs:
       - name: Flatten Artifacts & Generate SHA256 Checksums
         run: |
           mkdir -p ./release_assets
-          find ./artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.dmg" \) -exec cp {} ./release_assets/ \;
+          find ./artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.dmg" -o -name "*-size.txt" \) -exec cp {} ./release_assets/ \;
           cd ./release_assets
           sha256sum * > SHA256SUMS.txt
           ls -la
@@ -390,7 +343,6 @@ jobs:
             end
             def install
               bin.install "kamafeu"
-              bin.install "copaiba"
             end
             test do
               assert_match "kamafeu", shell_output("#{bin}/kamafeu --help")

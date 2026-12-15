@@ -1,6 +1,10 @@
 use eframe::egui::{self, TextureHandle};
 use std::path::Path;
 
+/// Singer portraits are displayed as small avatars. Keep their GPU textures
+/// bounded even when a voicebank ships a full-height character illustration.
+const MAX_TEXTURE_SIDE: u32 = 1_024;
+
 /// Loads an image once and keeps its GPU texture in egui's context cache.
 ///
 /// UI code runs every frame, so opening/decoding the file inside a panel would
@@ -12,7 +16,10 @@ pub fn texture_for_path(ctx: &egui::Context, path: &Path) -> Option<TextureHandl
         return Some(texture);
     }
 
-    let image = image::open(path).ok()?;
+    let mut image = image::open(path).ok()?;
+    if image.width() > MAX_TEXTURE_SIDE || image.height() > MAX_TEXTURE_SIDE {
+        image = image.thumbnail(MAX_TEXTURE_SIDE, MAX_TEXTURE_SIDE);
+    }
     let rgba = image.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());

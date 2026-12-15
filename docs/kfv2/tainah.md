@@ -2,7 +2,7 @@
 
 ## Português (Brasil)
 
-Tainah é o resampler WORLD do Kamafeu. Ele analisa F0, envoltória espectral e aperiodicidade; o mapa temporal usa offset, cutoff e marcas de `oto.ini` para sustain e cauda. Quando o carregamento, a análise ou a saída falha nos critérios técnicos, o render retorna erro com diagnóstico; não troca para SOLA ou resize. Os critérios detectam silêncio e cobertura insuficiente, mas não garantem qualidade perceptiva. Os créditos das referências de timing e a proveniência da base de compilação estão em [NOTICE.md](../../NOTICE.md).
+Tainah é o resampler WORLD do Kamafeu. Ele analisa F0, envoltória espectral e aperiodicidade; o mapa temporal usa offset, cutoff e marcas de `oto.ini` para sustain e cauda. Quando o carregamento, a análise ou a saída falha nos critérios técnicos, o render retorna erro com diagnóstico; não troca para SOLA ou resize. Os critérios detectam silêncio e cobertura insuficiente, mas não garantem qualidade perceptiva. Os créditos das referências de timing e a proveniência da base de compilação estão em [NOTICE.md](../legal/NOTICE.md).
 
 ### Instalação e seleção
 
@@ -10,7 +10,7 @@ Instale uma versão desktop compatível do Kamafeu. Na faixa, abra as opções d
 
 Para desenvolvimento local, execute `python3 native/tainah/build.py` e inicie o aplicativo; ele procura automaticamente a biblioteca em `target/tainah-package`. `TAINAH_LIBRARY_PATH` continua disponível para indicar outro caminho. O script fixa a revisão do Tainah-rt e sua base lessampler-ng, compila o adaptador em `native/tainah` e verifica ABI, mapa temporal e equivalência entre CLI e biblioteca. A biblioteca usada pelo aplicativo é `tainah_motor.dll`, `libtainah_motor.dylib` ou `libtainah_motor.so.1`. Bibliotecas anteriores sem a extensão de tempos são rejeitadas com diagnóstico. O cache de análise fica na pasta de cache do usuário, fora do voicebank.
 
-O motor usa os detectores WORLD Harvest ou DIO. Quando as preferências globais estiverem em YIN ou pyIN, Tainah usa Harvest; ao escolher DIO, o motor usa DIO.
+O motor usa os detectores WORLD Harvest ou DIO. Quando as preferências globais estiverem em YIN ou pyIN, Tainah usa Harvest; ao escolher DIO, o motor usa DIO. Os limites mínimo e máximo de F0 servem para analisar a gravação original; eles não limitam as notas ou o pitchbend da síntese. O teste de ABI mede a afinação de 40 notas cromáticas, incluindo destinos fora da faixa de detecção, com tolerância de 3 cents.
 
 ### Voicebank e oto.ini
 
@@ -32,7 +32,7 @@ Não há benchmark público concluído nem resultado de escuta cega aprovado. O 
 
 ## English
 
-Tainah is Kamafeu's WORLD resampler. It analyzes F0, spectral envelope, and aperiodicity. Its time map uses offset, cutoff, and `oto.ini` markers for sustain and tail regions. Library loading, analysis, or output failures return diagnostics; it does not switch to SOLA or resize. These checks detect silence and insufficient coverage; they do not establish perceptual quality. Timing reference credits and build-base provenance are listed in [NOTICE.md](../../NOTICE.md).
+Tainah is Kamafeu's WORLD resampler. It analyzes F0, spectral envelope, and aperiodicity. Its time map uses offset, cutoff, and `oto.ini` markers for sustain and tail regions. Library loading, analysis, or output failures return diagnostics; it does not switch to SOLA or resize. These checks detect silence and insufficient coverage; they do not establish perceptual quality. Timing reference credits and build-base provenance are listed in [NOTICE.md](../legal/NOTICE.md).
 
 ### Installation and selection
 

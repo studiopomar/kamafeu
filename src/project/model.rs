@@ -175,7 +175,7 @@ pub struct UExpressions {
     #[serde(default)]
     pub decay: f64, // DEC (0 to 100, default 0)
     #[serde(default)]
-    pub consonant_timing_offset_ms: f64, // Consoante/Vogal timing shift (-500ms to +500ms)
+    pub consonant_timing_offset_ms: f64, // Negative extends the consonant; positive shortens it (-500ms to +500ms)
     #[serde(default)]
     pub preutter_offset_ms: f64, // Pré-emissão / Início de transição timing shift (-500ms to +500ms)
     #[serde(default)]
@@ -218,6 +218,15 @@ pub struct UExpressions {
     /// Per-note Singer's Formant (~3 kHz presence/ring, -1.0 to 1.0, neutral 0.0).
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub singers_formant: f64,
+    /// Per-note vocal growl / rasp depth (0 to 100, default 0).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub growl: f64,
+    /// Growl type: 0 = Subharmonic Rattle, 1 = Throat Rasp, 2 = Vocal Fry.
+    #[serde(default)]
+    pub growl_type: u8,
+    /// Optional continuous curve for vocal growl / rasp.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub growl_curve: Vec<UExpressionPoint>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -344,6 +353,9 @@ impl Default for UExpressions {
             f3_ratio: 1.0,
             nasality: 0.0,
             singers_formant: 0.0,
+            growl: 0.0,
+            growl_type: 0,
+            growl_curve: Vec::new(),
         }
     }
 }
@@ -641,6 +653,12 @@ pub struct UTrack {
     pub fx_rack: Option<crate::audio::FxRackConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_rgb: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_automation: Vec<UExpressionPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pan_automation: Vec<UExpressionPoint>,
 }
 
 impl Default for UTrack {
@@ -664,8 +682,54 @@ impl Default for UTrack {
             solo: false,
             fx_rack: None,
             color_rgb: None,
+            bus_group: None,
+            volume_automation: Vec::new(),
+            pan_automation: Vec::new(),
         }
     }
+}
+
+impl UTrack {
+    pub fn volume_db_at_ms(&self, time_ms: f64) -> f64 {
+        let delta = sample_linear_automation(&self.volume_automation, time_ms);
+        (self.volume_db + delta).clamp(-60.0, 12.0)
+    }
+
+    pub fn pan_at_ms(&self, time_ms: f64) -> f64 {
+        let delta = sample_linear_automation(&self.pan_automation, time_ms);
+        (self.pan + delta).clamp(-1.0, 1.0)
+    }
+}
+
+fn sample_linear_automation(points: &[UExpressionPoint], time_ms: f64) -> f64 {
+    if points.is_empty() {
+        return 0.0;
+    }
+    if points.len() == 1 || time_ms <= points[0].time_offset_ms {
+        return points[0].value;
+    }
+    let last = &points[points.len() - 1];
+    if time_ms >= last.time_offset_ms {
+        return last.value;
+    }
+    for pair in points.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        if time_ms >= a.time_offset_ms && time_ms <= b.time_offset_ms {
+            let span = (b.time_offset_ms - a.time_offset_ms).max(1e-6);
+            let t = ((time_ms - a.time_offset_ms) / span).clamp(0.0, 1.0);
+            return a.value + (b.value - a.value) * t;
+        }
+    }
+    0.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UTimbrePoint {
+    pub time_offset_ms: f64,
+    pub timbre: Option<String>,
+    #[serde(default = "default_ratio_one")]
+    pub weight: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -676,6 +740,9 @@ pub struct UVoicePart {
     #[serde(default)]
     pub duration_ms: f64,
     pub notes: Vec<UNote>,
+    /// Continuous or stepped UTAU voice color automation points along the phrase.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timbre_curve: Vec<UTimbrePoint>,
 }
 
 impl UVoicePart {
@@ -686,7 +753,21 @@ impl UVoicePart {
             position_ms: 0.0,
             duration_ms: 0.0,
             notes: Vec::new(),
+            timbre_curve: Vec::new(),
         }
+    }
+
+    /// Evaluates the active voice color / timbre from the automation line at a given absolute millisecond.
+    pub fn timbre_at_ms(&self, time_ms: f64) -> Option<&str> {
+        if self.timbre_curve.is_empty() {
+            return None;
+        }
+        let rel_ms = time_ms - self.position_ms;
+        self.timbre_curve
+            .iter()
+            .filter(|pt| pt.time_offset_ms <= rel_ms)
+            .last()
+            .and_then(|pt| pt.timbre.as_deref())
     }
 
     pub fn effective_duration_ms(&self) -> f64 {
@@ -908,7 +989,32 @@ pub enum AnnotationKind {
         midi_pitch: f64,
         text: String,
         color: [u8; 4],
+        #[serde(default = "default_annotation_font_size")]
+        font_size: f32,
+        #[serde(default)]
+        monospace: bool,
     },
+    Geometry {
+        start: (f64, f64),
+        end: (f64, f64),
+        color: [u8; 4],
+        width: f32,
+        shape: AnnotationShape,
+        #[serde(default)]
+        filled: bool,
+    },
+}
+
+fn default_annotation_font_size() -> f32 {
+    14.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AnnotationShape {
+    #[default]
+    Line,
+    Rectangle,
+    Ellipse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1034,6 +1140,14 @@ impl UProject {
         for wave in &mut self.wave_parts {
             wave.position_ms *= time_scale;
         }
+        for track in &mut self.tracks {
+            for pt in &mut track.volume_automation {
+                pt.time_offset_ms *= time_scale;
+            }
+            for pt in &mut track.pan_automation {
+                pt.time_offset_ms *= time_scale;
+            }
+        }
         for marker in &mut self.markers {
             marker.position_ms *= time_scale;
         }
@@ -1051,6 +1165,10 @@ impl UProject {
                 }
                 AnnotationKind::TextNote { time_ms, .. } => {
                     *time_ms *= time_scale;
+                }
+                AnnotationKind::Geometry { start, end, .. } => {
+                    start.0 *= time_scale;
+                    end.0 *= time_scale;
                 }
             }
         }
@@ -1185,6 +1303,35 @@ impl UProject {
             }
             track.volume_db = track.volume_db.clamp(-60.0, 12.0);
             track.pan = track.pan.clamp(-1.0, 1.0);
+            track.bus_group = track
+                .bus_group
+                .take()
+                .map(|g| g.trim().to_string())
+                .filter(|g| !g.is_empty());
+            track
+                .volume_automation
+                .retain(|pt| pt.time_offset_ms.is_finite() && pt.value.is_finite());
+            for pt in &mut track.volume_automation {
+                pt.time_offset_ms = pt.time_offset_ms.max(0.0);
+                pt.value = pt.value.clamp(-60.0, 12.0);
+            }
+            track.volume_automation.sort_by(|a, b| {
+                a.time_offset_ms
+                    .partial_cmp(&b.time_offset_ms)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            track
+                .pan_automation
+                .retain(|pt| pt.time_offset_ms.is_finite() && pt.value.is_finite());
+            for pt in &mut track.pan_automation {
+                pt.time_offset_ms = pt.time_offset_ms.max(0.0);
+                pt.value = pt.value.clamp(-1.0, 1.0);
+            }
+            track.pan_automation.sort_by(|a, b| {
+                a.time_offset_ms
+                    .partial_cmp(&b.time_offset_ms)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
         }
 
         for part in &mut self.parts {
@@ -1277,7 +1424,8 @@ impl UProject {
                 note.expressions.f2_ratio = note.expressions.f2_ratio.clamp(0.5, 2.0);
                 note.expressions.f3_ratio = note.expressions.f3_ratio.clamp(0.5, 2.0);
                 note.expressions.nasality = note.expressions.nasality.clamp(0.0, 1.0);
-                note.expressions.singers_formant = note.expressions.singers_formant.clamp(-1.0, 1.0);
+                note.expressions.singers_formant =
+                    note.expressions.singers_formant.clamp(-1.0, 1.0);
                 note.expressions.velocity = note.expressions.velocity.clamp(0.0, 200.0);
                 note.expressions.dynamics = note.expressions.dynamics.clamp(-240.0, 120.0);
                 note.expressions.pitch_delta = note.expressions.pitch_delta.clamp(-1200.0, 1200.0);
@@ -1420,6 +1568,7 @@ mod project_tests {
                 position_ms: -50.0,
                 duration_ms: 0.0,
                 notes: vec![UNote::new("ka", "C4", -10.0, -20.0)],
+                timbre_curve: Vec::new(),
             }],
             ..UProject::default()
         };
@@ -1722,5 +1871,42 @@ mod project_tests {
         assert!(note.phonetic_hint.is_none());
         assert!(note.phoneme_durations_ms.is_empty());
         assert!(note.phoneme_overrides.is_empty());
+    }
+
+    #[test]
+    fn track_bus_group_and_mix_automation_interpolate_and_normalize() {
+        let mut project = UProject::default();
+        let track = &mut project.tracks[0];
+        track.bus_group = Some("  Lead  ".to_string());
+        track.volume_db = -2.0;
+        track.pan = 0.0;
+        track.volume_automation = vec![
+            UExpressionPoint {
+                time_offset_ms: 1_000.0,
+                value: -6.0,
+            },
+            UExpressionPoint {
+                time_offset_ms: 0.0,
+                value: 0.0,
+            },
+        ];
+        track.pan_automation = vec![
+            UExpressionPoint {
+                time_offset_ms: 0.0,
+                value: -0.5,
+            },
+            UExpressionPoint {
+                time_offset_ms: 1_000.0,
+                value: 0.5,
+            },
+        ];
+        project.normalize();
+
+        let track = &project.tracks[0];
+        assert_eq!(track.bus_group.as_deref(), Some("Lead"));
+        assert!((track.volume_db_at_ms(500.0) - (-5.0)).abs() < 1e-6);
+        assert!((track.pan_at_ms(500.0) - 0.0).abs() < 1e-6);
+        assert!((track.pan_at_ms(0.0) - (-0.5)).abs() < 1e-6);
+        assert!((track.pan_at_ms(1_000.0) - 0.5).abs() < 1e-6);
     }
 }

@@ -87,7 +87,10 @@ impl SingerScanner {
             if let Ok(entries) = fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.is_dir() && !seen_paths.contains(&path) {
+                    if path.is_dir()
+                        && !seen_paths.contains(&path)
+                        && !is_diffsinger_voicebank(&path)
+                    {
                         if let Some(singer) = Self::inspect_singer_directory(&path) {
                             seen_paths.insert(path.clone());
                             singers.push(singer);
@@ -474,6 +477,13 @@ impl SingerScanner {
             ),
         }
     }
+}
+
+/// DiffSinger banks remain loadable by explicit project bindings, but are
+/// hidden from the classic singer picker and gallery catalog.
+fn is_diffsinger_voicebank(dir: &Path) -> bool {
+    dir.join("character.yaml").is_file()
+        && (dir.join("dsconfig.yaml").is_file() || dir.join("configs/dsconfig.yaml").is_file())
 }
 
 #[cfg(test)]

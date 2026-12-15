@@ -1,4 +1,21 @@
-# Descrições dos arquivos desta atualização
+# Documentação do Kamafeu Studio
+
+Esta pasta reúne a documentação técnica e de uso, organizada por assunto.
+
+## Navegação
+
+- [Arquitetura e mapa de arquivos](architecture/file-map.md)
+- [Interface e linguagem visual](design/visual-language.md)
+- [Desenvolvimento de extensões](development/extensoes.md)
+- [SDK de plugins](development/plugin-sdk.md)
+- [Changelog](project/CHANGELOG.md)
+- [Prontidão de release](project/release-readiness.md)
+- [Contrato KFV2](kfv2/CONTRACT.md)
+- [Avisos e créditos de terceiros](legal/NOTICE.md)
+
+## Índice de arquivos
+
+O inventário abaixo registra arquivos e módulos do projeto.
 
 Este índice explica em português a função de cada arquivo alterado ou adicionado nesta atualização. Os caminhos são relativos à raiz do repositório.
 
@@ -10,7 +27,7 @@ Este índice explica em português a função de cada arquivo alterado ou adicio
 | `.gitignore` | Lista arquivos e diretórios locais que o Git deve ignorar. |
 | `Cargo.lock` | Registra as versões exatas das dependências Rust usadas na compilação. |
 | `Cargo.toml` | Declara os metadados, dependências, recursos e alvos do projeto Rust. |
-| `NOTICE.md` | Reúne créditos, avisos de licença e informações de proveniência de componentes. |
+| `docs/legal/NOTICE.md` | Reúne créditos, avisos de licença e informações de proveniência de componentes. |
 | `README.md` | Apresenta o Kamafeu Studio, suas capacidades e orientações iniciais de uso. |
 | `assets/github-social-preview.png` | Imagem de apresentação exibida ao compartilhar o repositório em redes sociais. |
 | `assets/kamuse/cvc-units.svg` | Ilustração vetorial das unidades CVC usadas na autoria KAMUSE. |
@@ -22,7 +39,7 @@ Este índice explica em português a função de cada arquivo alterado ou adicio
 | `assets/visual-prototypes/opening.svg` | Protótipo vetorial do estado de abertura de um projeto. |
 | `assets/visual-prototypes/playback.svg` | Protótipo vetorial do estado de reprodução no editor. |
 | `assets/visual-prototypes/rendering.svg` | Protótipo vetorial do estado de renderização de áudio. |
-| `docs/gui-framework-and-visual-system.md` | Documenta a arquitetura da interface gráfica e as regras do sistema visual. |
+| `docs/architecture/gui-framework-and-visual-system.md` | Documenta a arquitetura da interface gráfica e as regras do sistema visual. |
 | `docs/kfv2/engine-audit.md` | Registra a auditoria de engines e resamplers no formato de projeto KFV2. |
 | `docs/kfv2/tainah.md` | Documenta a integração e o comportamento do motor vocal Tainah em projetos KFV2. |
 | `native/console_tui/CMakeLists.txt` | Configura a compilação CMake do painel de terminal nativo. |
@@ -114,4 +131,27 @@ Este índice explica em português a função de cada arquivo alterado ou adicio
 | `src/voicebank/native.rs` | Carrega bancos de voz nativos e suas configurações. |
 | `src/voicebank/project.rs` | Conecta bancos de voz às necessidades de um projeto. |
 | `src/voicebank/render.rs` | Coordena a renderização de notas usando bancos de voz. |
-| `docs/indice-arquivos.md` | Explica em português a finalidade dos arquivos desta atualização. |
+| `src/cli/mod.rs` | Orquestra a interface de linha de comando extraída de `src/main.rs` e despacha os subcomandos. |
+| `src/cli/automation.rs` | Executa scripts de automação de interface e verificações headless. |
+| `src/cli/reports.rs` | Gera relatórios de diagnóstico, benchmarks, auditorias DiffSinger e empacotamento KFV 2. |
+| `src/cli/render_cmd.rs` | Implementa a renderização e exportação de projetos pela linha de comando. |
+| `src/copaiba/native_project.rs` | Modela projetos de autoria KFV 2, com revisão em lote e auto-refinamento de bordas por silêncio e zero-crossing. |
+| `src/copaiba/gui/native_kfv2_ui.rs` | Painel do Copaiba para revisar bancos KFV 2 e comparar os backends SOLA e Tainah WORLD (A/B). |
+| `src/dsp/autopitch_onnx.rs` | Auto-Pitch neural via ONNX, com diagnóstico guiado de assets e fallback heurístico. |
+| `src/voicebank/planner.rs` | Planeja a seleção e a concatenação de unidades fonéticas em bancos KFV 2. |
+| `src/voicebank/migration.rs` | Migra bancos `oto.ini`/KFV 1 para o esquema KFV 2. |
+| `src/phonemizer/g2p_rules.rs` | Regras e dicionários G2P extraídos de `src/phonemizer/mod.rs`. |
+| `src/phonemizer/tests.rs` | Testes unitários dos fonemizadores e das regras G2P. |
+| `src/phonemizer/japanese_tables.rs` | Tabelas estáticas Kana/Romaji e classes consonantais japonesas. |
+| `src/phonemizer/presamp.rs` | Parser e resolução de configurações `presamp.ini`. |
+| `src/phonemizer/japanese_tests.rs` | Testes unitários do fonemizador japonês e do `presamp.ini`. |
+| `src/copaiba/gui.rs` (atualização) | Integra preview e comparação A/B de síntese para bancos KFV 2. |
+| `src/gui/frame_telemetry.rs` | Coleta telemetria de frame-time (P50/P95/P99) por fase: UI, reprodução e render em segundo plano. |
+| `src/gui/fx_rack_dialog.rs` | Estado de sessão e presets do rack de efeitos, sem a duplicação da versão em `dialogs/`. |
+| `src/gui/arrangement/horizontal.rs` | Visão horizontal do arranjo, usando utilitários compartilhados de `src/gui/arrangement.rs`. |
+| `src/gui/piano_roll/ruler.rs` | Régua temporal, loop, marcadores e seções do piano roll. |
+| `src/gui/piano_roll/pitch_engine.rs` | Cálculo, cache e edição interativa de curvas de pitch no piano roll. |
+| `src/gui/dialogs/recovery_snapshots.rs` | Restauração seletiva de snapshots (andamento, faixas ou marcadores/seções), com Undo transacional. |
+| `src/gui/preferences_dialog/packages.rs` | Gerenciador de pacotes: instala, valida e atualiza voicebanks, engines e plugins WASM a partir de arquivo ou pasta. |
+| `docs/architecture/file-map.md` | Mapa técnico completo, atualizado com os módulos 4.0.0 Disco e os arquivos modularizados. |
+| `docs/README.md` | Explica em português a finalidade dos arquivos desta atualização. |

@@ -1,4 +1,6 @@
+#[cfg(feature = "copaiba")]
 pub mod gui;
+#[cfg(feature = "copaiba")]
 pub mod kamuse;
 pub mod native_project;
 

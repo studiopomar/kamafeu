@@ -62,12 +62,14 @@ impl eframe::App for KamafeuStudioApp {
             crate::terminal_log::debug("UI", format!("keyboard {event}"));
         }
 
-        if ctx.input(|input| input.viewport().close_requested())
-            && self.is_dirty
-            && self.config.workflow.confirm_on_exit_dirty
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.exit_confirmation_open = true;
+        if ctx.input(|input| input.viewport().close_requested()) {
+            if self.is_dirty && self.config.workflow.confirm_on_exit_dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.exit_confirmation_open = true;
+            } else {
+                self.audio_player.stop();
+                self.audio_player.stop_note_preview();
+            }
         }
         // Some macOS window managers ignore `ViewportBuilder::with_maximized`
         // during native window creation. Apply it once after the first frame,
@@ -81,6 +83,10 @@ impl eframe::App for KamafeuStudioApp {
         let now = Instant::now();
         let frame_ms = now.duration_since(self.last_frame_instant).as_secs_f32() * 1_000.0;
         self.last_frame_instant = now;
+        let is_bg_rendering =
+            self.render_rx.is_some() || self.export_in_progress || self.render_progress < 1.0;
+        self.frame_telemetry
+            .record(frame_ms, self.piano_roll_state.is_playing, is_bg_rendering);
         if self.piano_roll_state.is_playing
             && !self.piano_roll_state.animation_quality_reduced
             && frame_ms.is_finite()
@@ -122,29 +128,29 @@ impl eframe::App for KamafeuStudioApp {
                 style.spacing.interact_size = egui::vec2(44.0, 44.0);
                 style.spacing.menu_margin = egui::Margin::same(7.0);
             } else {
-                style.spacing.item_spacing = egui::vec2(5.0, 3.0);
-                style.spacing.button_padding = egui::vec2(5.0, 3.0);
-                style.spacing.interact_size = egui::vec2(20.0, 20.0);
+                style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+                style.spacing.button_padding = egui::vec2(7.0, 4.0);
+                style.spacing.interact_size = egui::vec2(24.0, 24.0);
                 style.spacing.menu_margin = egui::Margin::same(3.0);
             }
 
             // Escala tipográfica deliberada: o editor pode ser denso, mas
             // seus níveis de informação precisam ser imediatamente distintos.
-            let body_size = if touch_first { 13.0 } else { 12.0 };
+            let body_size = 13.0;
             style
                 .text_styles
                 .insert(egui::TextStyle::Body, egui::FontId::proportional(body_size));
             style.text_styles.insert(
                 egui::TextStyle::Button,
-                egui::FontId::proportional(if touch_first { 13.0 } else { 11.0 }),
+                egui::FontId::proportional(if touch_first { 13.0 } else { 12.0 }),
             );
             style.text_styles.insert(
                 egui::TextStyle::Small,
-                egui::FontId::proportional(if touch_first { 11.5 } else { 10.0 }),
+                egui::FontId::proportional(if touch_first { 11.5 } else { 11.0 }),
             );
             style.text_styles.insert(
                 egui::TextStyle::Heading,
-                egui::FontId::proportional(if touch_first { 17.0 } else { 15.0 }),
+                egui::FontId::proportional(if touch_first { 17.0 } else { 16.0 }),
             );
         });
 
@@ -163,15 +169,17 @@ impl eframe::App for KamafeuStudioApp {
         };
         let window_title = if self.is_dirty {
             format!(
-                "* {} - Kamafeu Studio v{} (Calafate)",
+                "* {} - Kamafeu Studio v{} ({})",
                 project_name,
                 crate::APP_VERSION,
+                crate::APP_CODENAME,
             )
         } else {
             format!(
-                "{} - Kamafeu Studio v{} (Calafate)",
+                "{} - Kamafeu Studio v{} ({})",
                 project_name,
-                crate::APP_VERSION
+                crate::APP_VERSION,
+                crate::APP_CODENAME
             )
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -183,6 +191,7 @@ impl eframe::App for KamafeuStudioApp {
         // Keep the editor invariant: every active track owns an editable part.
         let _ = self.current_notes_mut();
         self.refresh_voicebank_oto();
+        self.sync_active_track_voicebank();
 
         self.update_background_tasks(ctx);
 
@@ -280,15 +289,26 @@ impl eframe::App for KamafeuStudioApp {
 
         self.update_activity();
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.audio_player.stop();
+        self.audio_player.stop_note_preview();
+    }
 }
 
 impl KamafeuStudioApp {
     pub(crate) fn animation_policy(&self) -> crate::gui::animation::AnimationPolicy {
+        let profile = self.config.workflow.render_profile;
+        crate::gui::visual_fx::set_glow_enabled(profile.allows_glow());
         crate::gui::animation::AnimationPolicy {
-            enabled: self.config.workflow.ui_animations_enabled,
-            reduce_motion: self.config.workflow.reduce_motion,
+            enabled: self.config.workflow.ui_animations_enabled && profile.allows_animations(),
+            reduce_motion: self.config.workflow.reduce_motion || !profile.allows_animations(),
             speed: self.config.workflow.ui_animation_speed,
-            frame_time_ema_ms: self.frame_time_ema_ms,
+            frame_time_ema_ms: if profile.is_eco() {
+                35.0
+            } else {
+                self.frame_time_ema_ms
+            },
         }
     }
 

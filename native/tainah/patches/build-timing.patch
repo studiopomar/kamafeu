@@ -37,7 +37,7 @@ index b43977c..8943d75 100755
 @@ -110,7 +111,7 @@ def main():
      shutil.copy2(engine / "LICENSE", package / "licenca-da-base-LGPL-3.0.txt")
      shutil.copy2(ROOT / "LICENSE", package / "LICENSE")
-     shutil.copy2(ROOT / "NOTICE.md", package / "NOTICE.md")
+     shutil.copy2(ROOT / "docs/legal/NOTICE.md", package / "NOTICE.md")
 -    shutil.copy2(ROOT / "src" / "Tainah" / "Tainah.yaml", package / "Tainah.yaml")
 +    shutil.copy2(adapter_source / "Tainah.yaml", package / "Tainah.yaml")
      test_dir = work / "cli-smoke-test"

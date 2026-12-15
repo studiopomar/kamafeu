@@ -592,6 +592,98 @@ fn world_full_track_fixture_has_no_internal_phoneme_cut() {
 }
 
 #[test]
+fn chromatic_tuning_survives_phrase_mixing_and_sample_rate_conversion() {
+    let directory = tempfile::tempdir().unwrap();
+    let source_rate = 44_100;
+    let mut noise = 17_u32;
+    let source: Vec<f32> = (0..source_rate)
+        .map(|i| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let phase = i as f64 * std::f64::consts::TAU * 220.0 / source_rate as f64;
+            let voiced: f64 = (1..=20).map(|h| (phase * h as f64).sin() / h as f64).sum();
+            (voiced * 0.12 + (noise as f64 / u32::MAX as f64 - 0.5) * 0.006) as f32
+        })
+        .collect();
+    TrackRenderer::save_wav_samples(directory.path().join("a.wav"), &source, source_rate).unwrap();
+    std::fs::write(
+        directory.path().join("oto.ini"),
+        "a.wav=a,0,120,-700,80,30\n",
+    )
+    .unwrap();
+    let bank = Voicebank::new(directory.path()).unwrap();
+    let notes: Vec<_> = (48..=72)
+        .enumerate()
+        .map(|(index, midi)| {
+            UNote::new(
+                "a",
+                &crate::dsp::pitch::midi_to_note_name(midi),
+                index as f64 * 400.0,
+                400.0,
+            )
+        })
+        .collect();
+    for rate in [44_100, 48_000] {
+        let audio = TrackRenderer::render_track_with_drivers(
+            &notes,
+            &bank,
+            rate,
+            120.0,
+            &NativeWorldResamplerDriver,
+            &GalapagosWavtoolDriver,
+            None,
+        );
+        let mut maximum_cents: f64 = 0.0;
+        for note in &notes {
+            let expected = crate::dsp::pitch::midi_to_freq(note.midi_key() as f64);
+            let start = ((note.position_ms + 180.0) * rate as f64 / 1000.0) as usize;
+            let count = (rate as f64 * 0.12) as usize;
+            let low = (rate as f64 / expected / 1.15) as usize;
+            let high = (rate as f64 / expected * 1.15) as usize;
+            assert!(start + count + high + 1 < audio.len());
+            let correlation = |lag: usize| {
+                let (mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0);
+                for index in start..start + count {
+                    let x = audio[index] as f64;
+                    let y = audio[index + lag] as f64;
+                    xy += x * y;
+                    xx += x * x;
+                    yy += y * y;
+                }
+                xy / (xx * yy).max(1e-30).sqrt()
+            };
+            let peak = (low..=high)
+                .max_by(|&a, &b| correlation(a).total_cmp(&correlation(b)))
+                .unwrap();
+            assert!(
+                peak > low && peak < high,
+                "{} at {rate} Hz: pitch outside search range",
+                note.pitch
+            );
+            let (a, b, c) = (
+                correlation(peak - 1),
+                correlation(peak),
+                correlation(peak + 1),
+            );
+            assert!(
+                b > 0.8,
+                "{} at {rate} Hz: no periodic note body",
+                note.pitch
+            );
+            let fraction = 0.5 * (a - c) / (a - 2.0 * b + c);
+            let measured = rate as f64 / (peak as f64 + fraction);
+            let cents = 1200.0 * (measured / expected).log2();
+            maximum_cents = maximum_cents.max(cents.abs());
+            assert!(
+                cents.abs() < 3.0,
+                "{} at {rate} Hz: {cents:.3} cents",
+                note.pitch
+            );
+        }
+        eprintln!("Chromatic phrase at {rate} Hz: maximum error {maximum_cents:.3} cents");
+    }
+}
+
+#[test]
 fn phrase_portamento_is_shared_across_adjacent_phonemes() {
     let notes = vec![
         UNote::new("ka", "C4", 0.0, 500.0),
@@ -603,6 +695,33 @@ fn phrase_portamento_is_shared_across_adjacent_phonemes() {
     assert!((at(460.0) - 6000.0).abs() < 1e-6);
     assert!((at(500.0) - 6100.0).abs() < 1e-6);
     assert!((at(540.0) - 6200.0).abs() < 1e-6);
+}
+
+#[test]
+fn phrase_pitch_adds_vibrato_on_top_of_the_manual_pitchbend() {
+    let mut note = UNote::new("a", "C4", 0.0, 500.0);
+    note.pitch_bend.points = vec![
+        crate::project::model::UPitchBendPoint {
+            time_offset_ms: 0.0,
+            pitch_offset_cents: 50.0,
+            shape: "l".to_string(),
+        },
+        crate::project::model::UPitchBendPoint {
+            time_offset_ms: 500.0,
+            pitch_offset_cents: 50.0,
+            shape: "l".to_string(),
+        },
+    ];
+    note.vibrato.length_pct = 50.0;
+    note.vibrato.depth_cents = 20.0;
+    note.vibrato.period_ms = 100.0;
+    note.vibrato.fade_in_pct = 0.0;
+    note.vibrato.fade_out_pct = 0.0;
+
+    let curve = TrackRenderer::phrase_pitch_notes(&[note]);
+    let combined = TrackRenderer::phrase_pitch_cents_at(&curve, 375.0, 0.0);
+
+    assert!((combined - 6070.0).abs() < 1e-6);
 }
 
 #[test]

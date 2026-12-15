@@ -43,7 +43,7 @@ pub(super) fn draw(
     keyboard_width: f32,
     timeline_scroll_x: f32,
     total_canvas_ms: f64,
-    playback: TimelinePlaybackStatus<'_>,
+    _playback: TimelinePlaybackStatus<'_>,
     on_playhead_scrubbed: &mut dyn FnMut(f64),
 ) {
     // Timeline Mini-Map (Radar)
@@ -66,13 +66,13 @@ pub(super) fn draw(
             Stroke::new(1.0_f32, theme.grid_line_bar_c32().linear_multiply(0.72)),
         );
 
-        // Corner label
+        // Subtle icon instead of loud "RADAR" text
         m_painter.text(
-            Pos2::new(minimap_rect.min.x + 6.0, minimap_rect.center().y),
+            Pos2::new(minimap_rect.min.x + 8.0, minimap_rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "RADAR",
+            "▬▬",
             egui::FontId::monospace(8.0),
-            theme.text_muted_c32(),
+            theme.text_muted_c32().linear_multiply(0.65),
         );
 
         let map_span_x = (minimap_rect.width() - keyboard_width).max(10.0);
@@ -178,12 +178,10 @@ pub(super) fn draw(
             state.minimap_drag_pointer_origin = ui.input(|i| i.pointer.press_origin().map(|p| p.x));
             state.minimap_navigation_active = true;
             state.horizontal_follow_user_override = true;
-            state.auto_scroll_mode = crate::gui::types::AutoScrollMode::Off;
         }
         if minimap_resp.dragged() && state.minimap_drag_scroll_origin.is_some() {
             state.minimap_navigation_active = true;
             state.horizontal_follow_user_override = true;
-            state.auto_scroll_mode = crate::gui::types::AutoScrollMode::Off;
             // egui drag_delta is per-frame. Anchor both coordinates at press
             // so repeated moves and stationary held frames keep the viewport.
             let origin = state
@@ -202,7 +200,6 @@ pub(super) fn draw(
         } else if minimap_resp.clicked() {
             state.minimap_navigation_active = true;
             state.horizontal_follow_user_override = true;
-            state.auto_scroll_mode = crate::gui::types::AutoScrollMode::Off;
             if let Some(mpos) = minimap_resp.interact_pointer_pos() {
                 if mpos.x >= map_origin_x && mpos.x <= map_origin_x + map_span_x {
                     let click_norm = ((mpos.x - map_origin_x) / map_span_x).clamp(0.0, 1.0) as f64;
@@ -218,127 +215,58 @@ pub(super) fn draw(
             state.minimap_drag_pointer_origin = None;
         }
     }
-
-    // Keep the render/playhead bar visible even when idle or the minimap is
-    // hidden, so its location and current timeline position stay discoverable.
-    let status_animation_policy = crate::gui::animation::AnimationPolicy {
-        enabled: state.ui_animations_enabled,
-        reduce_motion: state.ui_reduce_motion,
-        speed: state.ui_animation_speed,
-        frame_time_ema_ms: if state.animation_quality_reduced {
-            crate::gui::animation::HIGH_FRAME_TIME_MS
-        } else {
-            16.0
-        },
-    };
-    draw_playback_bar(ui, state, theme, playback, status_animation_policy, 0.0);
 }
 
-fn draw_playback_bar(
-    ui: &mut egui::Ui,
-    state: &PianoRollState,
-    theme: &ThemeConfig,
+/// Summarizes `(badge_label, detail_text, progress_fraction, is_error)` for the
+/// global VS Code-style footer status bar.
+pub(crate) fn summarize_playback_status(
     playback: TimelinePlaybackStatus<'_>,
-    animation_policy: crate::gui::animation::AnimationPolicy,
-    pulse: f32,
-) {
-    if playback.is_rendering && animation_policy.enabled && !animation_policy.reduce_motion {
-        if let Some(interval) = animation_policy.interval() {
-            ui.ctx().request_repaint_after(interval);
-        }
-    }
-    let height = 34.0;
-    let (bar_rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-    let painter = ui.painter_at(bar_rect);
-    let red = ui.visuals().error_fg_color;
-    let accent = theme.accent_c32();
-    let muted = theme.text_muted_c32();
-    let text_color = theme.text_primary_c32();
-    painter.rect_filled(bar_rect, theme.ui_rounding(), theme.card_bg_c32());
-    painter.rect_stroke(
-        bar_rect,
-        theme.ui_rounding(),
-        if playback.has_error {
-            Stroke::new(1.25_f32, red)
-        } else {
-            theme.card_stroke()
-        },
-    );
-
+    playhead_ms: f64,
+) -> (&'static str, String, Option<f32>, bool) {
     let event = playback.render_event;
     let stage = event.map(|event| event.stage);
-    let (label, stage_detail) =
-        if playback.has_error || stage == Some(crate::renderer::RenderStage::Failed) {
-            (playback.language.tr("ERRO", "ERROR"), playback.message)
-        } else if stage == Some(crate::renderer::RenderStage::Cancelled) {
-            (
-                playback.language.tr("CANCELADO", "CANCELLED"),
-                playback.message,
-            )
-        } else if stage == Some(crate::renderer::RenderStage::Complete) {
-            (
-                playback.language.tr("CONCLUÍDO", "COMPLETE"),
-                playback.message,
-            )
-        } else if playback.is_rendering {
-            let label = if playback.is_exporting {
-                playback.language.tr("EXPORTANDO", "EXPORTING")
-            } else {
-                playback.language.tr("PRÉVIA", "PREVIEW")
-            };
-            let detail = match stage {
-                Some(crate::renderer::RenderStage::Rendering) => {
-                    playback.language.tr("Sintetizando", "Synthesizing")
-                }
-                Some(crate::renderer::RenderStage::Mixing) => {
-                    playback.language.tr("Mixando faixas", "Mixing tracks")
-                }
-                Some(crate::renderer::RenderStage::Finalizing) => {
-                    playback.language.tr("Finalizando", "Finalizing")
-                }
-                _ => playback.language.tr("Preparando áudio", "Preparing audio"),
-            };
-            (label, detail)
-        } else {
-            (
-                playback.language.tr("PRONTO", "READY"),
-                playback.language.tr("Renderização pronta", "Render ready"),
-            )
-        };
-    let label_color = if playback.has_error || stage == Some(crate::renderer::RenderStage::Failed) {
-        red
+    let is_error = playback.has_error || stage == Some(crate::renderer::RenderStage::Failed);
+    let (label, stage_detail) = if is_error {
+        (playback.language.tr("ERRO", "ERROR"), playback.message)
     } else if stage == Some(crate::renderer::RenderStage::Cancelled) {
-        muted
+        (
+            playback.language.tr("CANCELADO", "CANCELLED"),
+            playback.message,
+        )
+    } else if stage == Some(crate::renderer::RenderStage::Complete) {
+        (
+            playback.language.tr("CONCLUÍDO", "COMPLETE"),
+            playback.message,
+        )
+    } else if playback.is_rendering {
+        let label = if playback.is_exporting {
+            playback.language.tr("EXPORTANDO", "EXPORTING")
+        } else {
+            playback.language.tr("PRÉVIA", "PREVIEW")
+        };
+        let detail = match stage {
+            Some(crate::renderer::RenderStage::Rendering) => {
+                playback.language.tr("Sintetizando", "Synthesizing")
+            }
+            Some(crate::renderer::RenderStage::Mixing) => {
+                playback.language.tr("Mixando faixas", "Mixing tracks")
+            }
+            Some(crate::renderer::RenderStage::Finalizing) => {
+                playback.language.tr("Finalizando", "Finalizing")
+            }
+            _ => playback.language.tr("Preparando áudio", "Preparing audio"),
+        };
+        (label, detail)
     } else {
-        accent
+        (
+            playback.language.tr("PRONTO", "READY"),
+            playback.language.tr("Renderização pronta", "Render ready"),
+        )
     };
 
-    let badge_rect = Rect::from_min_size(
-        Pos2::new(bar_rect.min.x + 7.0, bar_rect.min.y + 6.0),
-        Vec2::new(78.0, 21.0),
-    );
-    painter.rect_filled(badge_rect, Rounding::same(5.0), theme.bg_panel_c32());
-    painter.text(
-        badge_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(9.0),
-        label_color,
-    );
-
-    let narrow = bar_rect.width() < 560.0;
-    let bar_left = bar_rect.min.x + if narrow { 106.0 } else { 174.0 };
-    let bar_right = (bar_rect.max.x - 88.0).max(bar_left + 28.0);
-    let bar_height = 7.0;
-    let progress_rect = Rect::from_min_max(
-        Pos2::new(bar_left, bar_rect.max.y - 11.0),
-        Pos2::new(bar_right, bar_rect.max.y - 4.0),
-    );
-    painter.rect_filled(progress_rect, Rounding::same(4.0), theme.bg_canvas_c32());
     let progress = if playback.is_playing {
         Some(if playback.total_duration_ms > 0.0 {
-            (state.playhead_ms / playback.total_duration_ms).clamp(0.0, 1.0) as f32
+            (playhead_ms / playback.total_duration_ms).clamp(0.0, 1.0) as f32
         } else {
             0.0
         })
@@ -347,58 +275,8 @@ fn draw_playback_bar(
             .and_then(|event| event.fraction)
             .or_else(|| (stage == Some(crate::renderer::RenderStage::Complete)).then_some(1.0))
     } else {
-        Some(if playback.total_duration_ms > 0.0 {
-            (state.playhead_ms / playback.total_duration_ms).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        })
+        None
     };
-    if playback.is_rendering && progress.is_none() {
-        if animation_policy.enabled && !animation_policy.reduce_motion {
-            if let Some(interval) = animation_policy.interval() {
-                ui.ctx().request_repaint_after(interval);
-            }
-            let width = progress_rect.width() * 0.24;
-            let phase =
-                (ui.input(|input| input.time) as f32 * animation_policy.visual_speed() * 0.65)
-                    .rem_euclid(1.0);
-            let left = progress_rect.left() + (progress_rect.width() - width) * phase;
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(left, progress_rect.top()),
-                    Vec2::new(width, bar_height),
-                ),
-                Rounding::same(4.0),
-                accent.linear_multiply(0.9 + pulse * 0.1),
-            );
-        } else {
-            painter.circle_filled(progress_rect.center(), 2.5, accent);
-        }
-    } else if let Some(progress) = progress {
-        let fill_width = progress_rect.width() * progress.clamp(0.0, 1.0);
-        if fill_width > 0.0 {
-            painter.rect_filled(
-                Rect::from_min_size(progress_rect.min, Vec2::new(fill_width, bar_height)),
-                Rounding::same(4.0),
-                if playback.has_error {
-                    red
-                } else {
-                    accent.linear_multiply(0.9 + pulse * 0.1)
-                },
-            );
-        }
-    }
-
-    let percent = progress
-        .map(|value| format!("{:.0}%", value * 100.0))
-        .unwrap_or_else(|| playback.language.tr("···", "···").to_string());
-    painter.text(
-        Pos2::new(bar_rect.max.x - 8.0, bar_rect.center().y - 4.0),
-        egui::Align2::RIGHT_CENTER,
-        percent,
-        egui::FontId::monospace(9.5),
-        label_color,
-    );
 
     let count_detail = event
         .and_then(|event| event.completed.zip(event.total))
@@ -413,25 +291,6 @@ fn draw_playback_bar(
     } else {
         stage_detail.to_string()
     };
-    painter.text(
-        Pos2::new(bar_left, bar_rect.min.y + 4.0),
-        egui::Align2::LEFT_TOP,
-        detail,
-        egui::FontId::proportional(8.5),
-        text_color,
-    );
-    if !narrow && !playback.engine.is_empty() {
-        painter.text(
-            Pos2::new(bar_rect.max.x - 8.0, bar_rect.max.y - 3.0),
-            egui::Align2::RIGHT_BOTTOM,
-            format!(
-                "{} · {:02}:{:02}",
-                playback.engine,
-                playback.elapsed_seconds as u64 / 60,
-                playback.elapsed_seconds as u64 % 60
-            ),
-            egui::FontId::proportional(8.0),
-            muted,
-        );
-    }
+
+    (label, detail, progress, is_error)
 }

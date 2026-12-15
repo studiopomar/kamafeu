@@ -13,6 +13,7 @@ impl KamafeuStudioApp {
                     .with_inner_size([580.0, 520.0])
                     .with_min_inner_size([460.0, 360.0]),
                 |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.heading(
@@ -65,7 +66,10 @@ impl KamafeuStudioApp {
                                         ui.label(lang.tr("Lápis (2 novamente: volta para Ponteiro)", "Pencil (press 2 again: toggle back to Pointer)"));
                                         ui.end_row();
                                         ui.label("P / 3");
-                                        ui.label(lang.tr("Pitch (3 novamente: cicla Livre / Reta / Vibrato / Suave)", "Pitch Tool (press 3 again: cycle Free / Line / Vibrato / Smooth)"));
+                                        ui.label(lang.tr(
+                                            "Ferramenta de pitch; escolha Livre, Reta, Suave ou Vibrato na barra do Piano Roll.",
+                                            "Pitch tool; choose Freehand, Line, Smooth or Vibrato in the Piano Roll toolbar.",
+                                        ));
                                         ui.end_row();
                                         ui.label("L");
                                         ui.label(lang.tr("Alternar Reprodução em Loop (ON/OFF)", "Toggle Loop Playback (ON/OFF)"));

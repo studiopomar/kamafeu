@@ -144,7 +144,8 @@ fn spawn_progressive_audio_bridge(
                     let is_final = was_final || position + 1 == startup_len;
                     if position == 0 {
                         if let Some(playback) = &playback {
-                            playback.start(index, start_ms, end_ms, samples, rate, channels, is_final);
+                            playback
+                                .start(index, start_ms, end_ms, samples, rate, channels, is_final);
                         }
                     } else if let Some(playback) = &playback {
                         playback.append(index, start_ms, end_ms, samples, rate, channels, is_final);
@@ -185,6 +186,32 @@ impl KamafeuStudioApp {
             let Some((chunk_index, start_ms, end_ms, is_final)) = self.failed_chunk else {
                 return;
             };
+            if self.retry_project.is_none() {
+                let mut project = self.project.clone();
+                project.bpm = self.transport_state.bpm;
+                self.retry_project = Some(project);
+            }
+            if self.retry_voicebank.is_none() {
+                let fallback_vb = Voicebank {
+                    root_path: PathBuf::from("."),
+                    name: "Synthetic Fallback".to_string(),
+                    author: "System".to_string(),
+                    character_info: String::new(),
+                    readme_info: String::new(),
+                    image_path: None,
+                    entries: std::collections::HashMap::new(),
+                    case_insensitive_entries: Default::default(),
+                    prefix_map: crate::oto::PrefixMap::default(),
+                    temp_dir: None,
+                };
+                self.retry_voicebank = Some(self.voicebank.clone().unwrap_or(fallback_vb));
+            }
+            if self.retry_options.is_none() {
+                let mut opts = self.vocal_mode_params.clone();
+                opts.resampler_instances = self.config.dsp.resampler_instances.max(1);
+                opts.preview_skip_failed_phones = true;
+                self.retry_options = Some(opts);
+            }
             let (Some(project), Some(voicebank), Some(options)) = (
                 self.retry_project.clone(),
                 self.retry_voicebank.clone(),
@@ -264,6 +291,34 @@ impl KamafeuStudioApp {
         }
     }
 
+    pub(crate) fn retry_saved_progressive_chunk(&mut self, chunk_index: usize) {
+        let Some(chunk) = self
+            .project
+            .render_state
+            .as_ref()
+            .and_then(|state| state.chunks.iter().find(|c| c.index == chunk_index))
+            .cloned()
+        else {
+            return;
+        };
+        self.failed_chunk = Some((chunk.index, chunk.start_ms, chunk.end_ms, chunk.is_final));
+        self.retry_failed_chunk();
+    }
+
+    pub(crate) fn retry_all_invalid_saved_chunks(&mut self) {
+        let Some(first_invalid) = self.project.render_state.as_ref().and_then(|state| {
+            state
+                .chunks
+                .iter()
+                .find(|c| c.status != "ready")
+                .map(|c| (c.index, c.start_ms, c.end_ms, c.is_final))
+        }) else {
+            return;
+        };
+        self.failed_chunk = Some(first_invalid);
+        self.retry_failed_chunk();
+    }
+
     pub fn play_current_track(&mut self) {
         if let Err(error) = self.audio_player.prepare_for_playback() {
             self.transport_state.status_message = format!("Erro de áudio: {error}");
@@ -323,10 +378,20 @@ impl KamafeuStudioApp {
             let selected = &self.piano_roll_state.selected_note_indices;
             if !selected.is_empty() {
                 let active_part_idx = self
-                    .project
-                    .parts
-                    .iter()
-                    .position(|part| part.track_index == self.active_track_index)
+                    .piano_roll_state
+                    .active_part_index
+                    .filter(|index| {
+                        self.project
+                            .parts
+                            .get(*index)
+                            .is_some_and(|part| part.track_index == self.active_track_index)
+                    })
+                    .or_else(|| {
+                        self.project
+                            .parts
+                            .iter()
+                            .position(|part| part.track_index == self.active_track_index)
+                    })
                     .unwrap_or(0);
                 for (part_idx, part) in project.parts.iter_mut().enumerate() {
                     if part_idx == active_part_idx {
@@ -595,13 +660,22 @@ impl KamafeuStudioApp {
             // The piano-roll guide is a dry vocal reference. Mixer-only edits
             // (mute, solo, volume, pan and track FX) cannot change that signal,
             // so they must not invalidate an expensive native render.
-            let mut reference_track = track.clone();
-            reference_track.mute = false;
-            reference_track.solo = false;
-            reference_track.volume_db = 0.0;
-            reference_track.pan = 0.0;
-            reference_track.fx_rack = None;
-            if let Ok(track_data) = serde_json::to_vec(&reference_track) {
+            // Hash just the synthesis inputs instead of cloning and serializing
+            // the full mixer track on every preview check.
+            let synthesis_inputs = (
+                &track.singer,
+                &track.voicebank_path,
+                &track.diffsinger_language,
+                &track.diffsinger_speaker,
+                &track.diffsinger_phonemizer,
+                &track.diffsinger_provider,
+                &track.native_voicebank,
+                &track.phonemizer,
+                &track.resampler,
+                &track.wavtool,
+                &track.flags,
+            );
+            if let Ok(track_data) = serde_json::to_vec(&synthesis_inputs) {
                 track_data.hash(&mut hasher);
             }
         }
@@ -609,6 +683,9 @@ impl KamafeuStudioApp {
             .round()
             .to_bits()
             .hash(&mut hasher);
+        self.selected_resampler.hash(&mut hasher);
+        self.custom_resampler_path.hash(&mut hasher);
+        self.selected_wavtool.hash(&mut hasher);
         if let Some(vb) = &self.voicebank {
             vb.name.hash(&mut hasher);
             vb.root_path.hash(&mut hasher);
@@ -628,25 +705,19 @@ impl KamafeuStudioApp {
                 .round()
                 .to_bits()
                 .hash(&mut hasher);
+            for pt in &part.timbre_curve {
+                (pt.time_offset_ms * 10.0)
+                    .round()
+                    .to_bits()
+                    .hash(&mut hasher);
+                pt.timbre.hash(&mut hasher);
+            }
             for n in &part.notes {
                 // Hash the complete sound-producing note model. The former
                 // hand-picked list omitted volume, dynamics, envelopes,
                 // vibrato volume-link, flags and per-phoneme overrides.
                 if let Ok(note_data) = serde_json::to_vec(n) {
                     note_data.hash(&mut hasher);
-                }
-                n.lyric.hash(&mut hasher);
-                n.timbre.hash(&mut hasher);
-                n.voicebank_pitch.hash(&mut hasher);
-                n.pitch.hash(&mut hasher);
-                (n.position_ms * 10.0).round().to_bits().hash(&mut hasher);
-                (n.duration_ms * 10.0).round().to_bits().hash(&mut hasher);
-                n.expressions.pitch_delta.to_bits().hash(&mut hasher);
-                n.expressions.consonant_velocity.to_bits().hash(&mut hasher);
-                n.expressions.preutter_offset_ms.to_bits().hash(&mut hasher);
-                n.expressions.overlap_offset_ms.to_bits().hash(&mut hasher);
-                for d in &n.phoneme_durations_ms {
-                    (d * 10.0).round().to_bits().hash(&mut hasher);
                 }
             }
         }
@@ -807,12 +878,12 @@ impl KamafeuStudioApp {
             if !cancel.load(Ordering::Relaxed) {
                 let mut temp_state = PianoRollState::default();
                 if !rendered_audio.samples.is_empty() {
-                temp_state.update_rendered_waveform(
-                    &rendered_audio.samples,
-                    rendered_audio.sample_rate,
-                    rendered_audio.channels,
-                    0.0,
-                );
+                    temp_state.update_rendered_waveform(
+                        &rendered_audio.samples,
+                        rendered_audio.sample_rate,
+                        rendered_audio.channels,
+                        0.0,
+                    );
                 }
                 let _ = tx.send((current_hash, temp_state.rendered_waveform_peaks));
             }

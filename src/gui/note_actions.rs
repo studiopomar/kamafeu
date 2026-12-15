@@ -1,6 +1,33 @@
 use crate::gui::KamafeuStudioApp;
 use crate::project::model::UNote;
 
+fn rephonemize_target_mask(note_count: usize, selected_indices: Option<&[usize]>) -> Vec<bool> {
+    let mut mask = vec![selected_indices.is_none(); note_count];
+    if let Some(indices) = selected_indices {
+        for &index in indices {
+            if let Some(target) = mask.get_mut(index) {
+                *target = true;
+            }
+        }
+    }
+    mask
+}
+
+fn convert_japanese_lyrics(notes: &mut [UNote], target_mask: &[bool]) {
+    for (note, &target) in notes.iter_mut().zip(target_mask) {
+        if !target {
+            continue;
+        }
+        let trimmed = note.lyric.trim();
+        if !trimmed.is_empty() && trimmed != "+" && trimmed != "R" && trimmed != "r" {
+            let converted = crate::phonemizer::romaji::romaji_to_hiragana(trimmed);
+            if !converted.is_empty() {
+                note.lyric = converted;
+            }
+        }
+    }
+}
+
 /// Enforces the editor's default monophonic timeline without turning very
 /// short notes into an overlap again.  A one-millisecond minimum retains a
 /// selectable/audible event while ensuring that every following note starts
@@ -61,6 +88,87 @@ impl KamafeuStudioApp {
         resolve_monophonic_overlaps(self.current_notes_mut());
     }
 
+    pub fn apply_autopitch_onnx(&mut self) {
+        if self.autopitch_onnx_model_path.is_none() {
+            self.autopitch_onnx_model_path = locate_utauv_autopitch_model().or_else(|| {
+                crate::dialogs::FileDialog::new()
+                    .set_title("Selecionar modelo AutoPitch ONNX do UtauV")
+                    .add_filter("Modelo ONNX (*.onnx)", &["onnx"])
+                    .pick_file()
+            });
+        }
+        let Some(model_path) = self.autopitch_onnx_model_path.clone() else {
+            return;
+        };
+        if self.autopitch_onnx_vocab_path.is_none() {
+            let sibling = model_path.parent().map(|p| p.join("phoneme_vocab.yaml"));
+            let temporal_sidecar = model_path
+                .with_file_name("autopitch.onnx.config.json")
+                .is_file();
+            self.autopitch_onnx_vocab_path = sibling.filter(|p| p.is_file()).or_else(|| {
+                if temporal_sidecar {
+                    return None;
+                }
+                crate::dialogs::FileDialog::new()
+                    .set_title("Selecionar phoneme_vocab.yaml do AutoPitch")
+                    .add_filter("Vocabulário YAML (*.yaml, *.yml)", &["yaml", "yml"])
+                    .pick_file()
+            });
+        }
+        let vocab_path = self.autopitch_onnx_vocab_path.clone();
+
+        let selected: Option<Vec<usize>> = match self.autopitch_scope {
+            crate::dsp::AutoPitchScope::SelectedOnly => {
+                let indices: Vec<_> = self
+                    .piano_roll_state
+                    .selected_note_indices
+                    .iter()
+                    .copied()
+                    .collect();
+                if indices.is_empty() {
+                    self.piano_roll_state
+                        .selected_note_index
+                        .map(|idx| vec![idx])
+                } else {
+                    Some(indices)
+                }
+            }
+            crate::dsp::AutoPitchScope::AllNotes => None,
+        };
+        if self.autopitch_scope == crate::dsp::AutoPitchScope::SelectedOnly
+            && selected.as_ref().map_or(true, Vec::is_empty)
+        {
+            self.transport_state.status_message =
+                "Selecione ao menos uma nota para gerar o tuning ONNX.".into();
+            return;
+        }
+        let mut candidate = self.current_notes_mut().clone();
+        let bpm = self.project.bpm;
+        match crate::dsp::autopitch_onnx::apply(
+            &mut candidate,
+            selected.as_deref(),
+            bpm,
+            &model_path,
+            vocab_path.as_deref(),
+        ) {
+            Ok(0) => {
+                self.transport_state.status_message =
+                    "O modelo AutoPitch não produziu curvas para as notas selecionadas.".into()
+            }
+            Ok(changed) => {
+                self.push_history();
+                *self.current_notes_mut() = candidate;
+                self.piano_roll_state.continuous_edit_dirty = true;
+                self.is_dirty = true;
+                self.transport_state.status_message =
+                    format!("AutoPitch ONNX aplicado a {changed} notas.");
+            }
+            Err(error) => {
+                self.transport_state.status_message = format!("Falha no AutoPitch ONNX: {error}")
+            }
+        }
+    }
+
     pub fn apply_autopitch(&mut self) {
         self.push_history();
 
@@ -110,18 +218,30 @@ impl KamafeuStudioApp {
         }
         let track_idx = self.active_track_index;
 
-        if let Some(part_idx) = self
-            .project
-            .parts
-            .iter()
-            .position(|p| p.track_index == track_idx)
-        {
+        let part_idx = self
+            .piano_roll_state
+            .active_part_index
+            .filter(|index| {
+                self.project
+                    .parts
+                    .get(*index)
+                    .is_some_and(|part| part.track_index == track_idx)
+            })
+            .or_else(|| {
+                self.project
+                    .parts
+                    .iter()
+                    .position(|p| p.track_index == track_idx)
+            });
+        if let Some(part_idx) = part_idx {
+            self.piano_roll_state.active_part_index = Some(part_idx);
             &mut self.project.parts[part_idx].notes
         } else {
             let part_name = format!("Part Track {}", track_idx + 1);
             let new_part = crate::project::model::UVoicePart::new(part_name, track_idx);
             self.project.parts.push(new_part);
             let last_idx = self.project.parts.len() - 1;
+            self.piano_roll_state.active_part_index = Some(last_idx);
             &mut self.project.parts[last_idx].notes
         }
     }
@@ -129,10 +249,16 @@ impl KamafeuStudioApp {
     pub fn current_notes(&self) -> &[UNote] {
         let track_idx = self.active_track_index;
         if let Some(part) = self
-            .project
-            .parts
-            .iter()
-            .find(|p| p.track_index == track_idx)
+            .piano_roll_state
+            .active_part_index
+            .and_then(|index| self.project.parts.get(index))
+            .filter(|part| part.track_index == track_idx)
+            .or_else(|| {
+                self.project
+                    .parts
+                    .iter()
+                    .find(|p| p.track_index == track_idx)
+            })
         {
             &part.notes
         } else if !self.project.parts.is_empty() {
@@ -719,6 +845,50 @@ impl KamafeuStudioApp {
     }
 
     pub fn rephonemize_all_notes(&mut self) {
+        self.rephonemize_targets(None);
+    }
+
+    pub fn rephonemize_selected_notes(&mut self, note_indices: &[usize]) {
+        self.rephonemize_targets(Some(note_indices));
+    }
+
+    fn rephonemize_targets(&mut self, selected_indices: Option<&[usize]>) {
+        let active_part_index = self
+            .piano_roll_state
+            .active_part_index
+            .filter(|index| {
+                self.project
+                    .parts
+                    .get(*index)
+                    .is_some_and(|part| part.track_index == self.active_track_index)
+            })
+            .or_else(|| {
+                self.project
+                    .parts
+                    .iter()
+                    .position(|part| part.track_index == self.active_track_index)
+            })
+            .unwrap_or(0);
+        let target_masks = self
+            .project
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(part_index, part)| {
+                let selected = selected_indices.filter(|_| part_index == active_part_index);
+                rephonemize_target_mask(part.notes.len(), selected)
+            })
+            .collect::<Vec<_>>();
+        let targeted_count = target_masks
+            .iter()
+            .map(|mask| mask.iter().filter(|&&target| target).count())
+            .sum::<usize>();
+        if targeted_count == 0 {
+            self.transport_state.status_message =
+                "Selecione ao menos uma nota para atualizar os fonemas".to_string();
+            return;
+        }
+
         self.push_history();
         let mode = self.vocal_mode_params.phonemizer_mode;
 
@@ -730,17 +900,9 @@ impl KamafeuStudioApp {
                 | crate::phonemizer::PhonemizerMode::CVVC
         );
 
-        for part in self.project.parts.iter_mut() {
+        for (part, targets) in self.project.parts.iter_mut().zip(&target_masks) {
             if is_japanese_mode {
-                for note in part.notes.iter_mut() {
-                    let trimmed = note.lyric.trim();
-                    if !trimmed.is_empty() && trimmed != "+" && trimmed != "R" && trimmed != "r" {
-                        let converted = crate::phonemizer::romaji::romaji_to_hiragana(trimmed);
-                        if !converted.is_empty() {
-                            note.lyric = converted;
-                        }
-                    }
-                }
+                convert_japanese_lyrics(&mut part.notes, targets);
             }
         }
         if let Some(voicebank) = self.voicebank.as_ref() {
@@ -763,8 +925,18 @@ impl KamafeuStudioApp {
                     per_note
                 })
                 .collect::<Vec<_>>();
-            for (part, per_note) in self.project.parts.iter_mut().zip(layouts) {
-                for (note, durations) in part.notes.iter_mut().zip(per_note) {
+            for ((part, per_note), targets) in self
+                .project
+                .parts
+                .iter_mut()
+                .zip(layouts)
+                .zip(&target_masks)
+            {
+                for ((note, durations), &target) in part.notes.iter_mut().zip(per_note).zip(targets)
+                {
+                    if !target {
+                        continue;
+                    }
                     let is_manual_composite = mode == crate::phonemizer::PhonemizerMode::None
                         && note.lyric.contains(['.', ';', ',']);
                     if is_manual_composite && !durations.is_empty() {
@@ -777,9 +949,12 @@ impl KamafeuStudioApp {
         self.piano_roll_state.phoneme_cache.clear();
         self.piano_roll_state.note_phonemes_cache.clear();
         self.is_dirty = true;
-        self.transport_state.status_message =
+        self.transport_state.status_message = if selected_indices.is_some() {
+            format!("Fonemas atualizados em {targeted_count} nota(s) selecionada(s)")
+        } else {
             "Todas as notas foram refonetizadas e suas posições fonéticas foram atualizadas."
-                .to_string();
+                .to_string()
+        };
     }
 
     pub fn clear_all_pitch_curves(&mut self) {
@@ -1125,9 +1300,21 @@ impl KamafeuStudioApp {
     }
 }
 
+fn locate_utauv_autopitch_model() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    [
+        home.join("Library/UtauV/Dependencies/autopitchcurve/autopitch.onnx"),
+        home.join("Library/UtauV/Dependencies/autopitch/autopitch.onnx"),
+        home.join("Library/Application Support/UtauV/Dependencies/autopitchcurve/autopitch.onnx"),
+        home.join("Documents/UtauV/Dependencies/autopitchcurve/autopitch.onnx"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::resolve_monophonic_overlaps;
+    use super::{convert_japanese_lyrics, rephonemize_target_mask, resolve_monophonic_overlaps};
     use crate::project::model::UNote;
 
     #[test]
@@ -1143,5 +1330,26 @@ mod tests {
         for pair in notes.windows(2) {
             assert!(pair[0].position_ms + pair[0].duration_ms <= pair[1].position_ms);
         }
+    }
+
+    #[test]
+    fn selected_rephonemization_converts_only_targeted_notes() {
+        let mut notes = vec![
+            UNote::new("ka", "C4", 0.0, 200.0),
+            UNote::new("ki", "D4", 200.0, 200.0),
+            UNote::new("ku", "E4", 400.0, 200.0),
+        ];
+        let targets = rephonemize_target_mask(notes.len(), Some(&[1]));
+
+        convert_japanese_lyrics(&mut notes, &targets);
+
+        assert_eq!(notes[0].lyric, "ka");
+        assert_eq!(notes[1].lyric, "き");
+        assert_eq!(notes[2].lyric, "ku");
+    }
+
+    #[test]
+    fn rephonemization_without_a_selection_targets_every_note() {
+        assert_eq!(rephonemize_target_mask(3, None), vec![true, true, true]);
     }
 }

@@ -30,7 +30,9 @@ fn toolbar_card<R>(
             theme.c32_alpha(theme.grid_line_sub, 0.34),
         ))
         .inner_margin(Margin::symmetric(4.0, 2.0))
-        .show(ui, add_contents);
+        // Keep each group on one line inside the horizontal toolbar scroll.
+        // Wrapping here clips faders when the shared font size increases.
+        .show(ui, |ui| ui.horizontal(add_contents).inner);
 
     let rect = frame.response.rect;
     let hovered = ui.rect_contains_pointer(rect);
@@ -103,7 +105,8 @@ fn paint_selection_slider(ui: &egui::Ui, theme: &ThemeConfig, id: &str, target: 
     }
     let accent = theme.accent_c32();
     fx::paint_glow(ui.painter(), bar, 1.0, fx::with_alpha(accent, 0.75), 6.0);
-    ui.painter().rect_filled(bar, 1.0, fx::lighten(accent, 0.25));
+    ui.painter()
+        .rect_filled(bar, 1.0, fx::lighten(accent, 0.25));
 }
 
 fn draw_vu_meter(
@@ -171,7 +174,10 @@ fn draw_live_scope(ui: &mut egui::Ui, theme: &ThemeConfig, state: &TransportStat
     for i in 1..4 {
         let x = egui::lerp(rect.left()..=rect.right(), i as f32 / 4.0);
         painter.line_segment(
-            [Pos2::new(x, rect.top() + 2.0), Pos2::new(x, rect.bottom() - 2.0)],
+            [
+                Pos2::new(x, rect.top() + 2.0),
+                Pos2::new(x, rect.bottom() - 2.0),
+            ],
             Stroke::new(0.5_f32, theme.c32_alpha(theme.grid_line_sub, 0.25)),
         );
     }
@@ -180,18 +186,528 @@ fn draw_live_scope(ui: &mut egui::Ui, theme: &ThemeConfig, state: &TransportStat
         .iter()
         .map(|(min, max)| min.abs().max(max.abs()))
         .fold(0.0f32, f32::max);
-    let gain = if peak > 1e-4 { (0.9 / peak).clamp(1.0, 4.0) } else { 1.0 };
+    let gain = if peak > 1e-4 {
+        (0.9 / peak).clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
     let color = theme.waveform_c32();
     if peak > 0.01 {
-        fx::paint_glow(&painter, rect.shrink(6.0), 2.0, fx::with_alpha(color, 0.10), 8.0);
+        fx::paint_glow(
+            &painter,
+            rect.shrink(6.0),
+            2.0,
+            fx::with_alpha(color, 0.10),
+            8.0,
+        );
     }
-    fx::paint_scope(&painter, rect.shrink2(Vec2::new(2.0, 2.0)), &state.scope, color, gain);
+    fx::paint_scope(
+        &painter,
+        rect.shrink2(Vec2::new(2.0, 2.0)),
+        &state.scope,
+        color,
+        gain,
+    );
     painter.rect_stroke(
         rect,
         theme.ui_rounding(),
         Stroke::new(1.0_f32, theme.c32_alpha(theme.grid_line_sub, 0.6)),
     );
     response.on_hover_text("Osciloscópio · 1,6 s / Scope · 1.6 s");
+}
+
+/// Short label shown on the single "Seguir" button for the current
+/// combination of horizontal and vertical follow modes.
+pub(crate) fn follow_summary_label(
+    lang: crate::config::AppLanguage,
+    mode: AutoScrollMode,
+    vertical: bool,
+) -> String {
+    let horizontal = match mode {
+        AutoScrollMode::Off => lang.tr("Seguir: off", "Follow: off"),
+        AutoScrollMode::StationaryCursor => lang.tr("Seguir: cursor", "Follow: cursor"),
+        AutoScrollMode::PageScroll => lang.tr("Seguir: página", "Follow: page"),
+    };
+    if vertical {
+        format!("{horizontal} + V ▾")
+    } else {
+        format!("{horizontal} ▾")
+    }
+}
+
+/// One menu replacing the former H:Off / H:Cur / H:Pg / V:Nt buttons and
+/// their hidden right-click sliders.
+#[allow(clippy::too_many_arguments)]
+fn draw_follow_menu(
+    ui: &mut egui::Ui,
+    theme: &ThemeConfig,
+    lang: crate::config::AppLanguage,
+    auto_scroll_mode: &mut AutoScrollMode,
+    vertical_pitch_follow: &mut bool,
+    vertical_follow_smoothing_ms: &mut f32,
+    horizontal_follow_smoothing_ms: &mut f32,
+    follow_cursor_pct: &mut f32,
+    follow_min_pct: &mut f32,
+    follow_max_pct: &mut f32,
+) {
+    let active = *auto_scroll_mode != AutoScrollMode::Off || *vertical_pitch_follow;
+    let label = follow_summary_label(lang, *auto_scroll_mode, *vertical_pitch_follow);
+    let color = if active {
+        theme.accent_c32()
+    } else {
+        theme.text_muted_c32()
+    };
+    ui.menu_button(RichText::new(label).size(9.5).color(color), |ui| {
+        ui.set_min_width(240.0);
+        ui.label(
+            RichText::new(lang.tr("Horizontal", "Horizontal"))
+                .strong()
+                .size(10.0),
+        );
+        for (mode, text) in [
+            (AutoScrollMode::Off, lang.tr("Desligado", "Off")),
+            (
+                AutoScrollMode::StationaryCursor,
+                lang.tr(
+                    "Cursor fixo (a tela rola)",
+                    "Stationary cursor (view scrolls)",
+                ),
+            ),
+            (
+                AutoScrollMode::PageScroll,
+                lang.tr("Por página", "Page by page"),
+            ),
+        ] {
+            ui.radio_value(auto_scroll_mode, mode, text);
+        }
+        if *auto_scroll_mode == AutoScrollMode::StationaryCursor {
+            ui.add(
+                egui::Slider::new(horizontal_follow_smoothing_ms, 0.0..=1000.0)
+                    .suffix(" ms")
+                    .text(lang.tr("Suavidade", "Smoothing")),
+            );
+            ui.add(
+                egui::Slider::new(follow_cursor_pct, 0.0..=100.0)
+                    .suffix("%")
+                    .text(lang.tr("Posição do cursor", "Cursor position")),
+            );
+            ui.add(
+                egui::Slider::new(follow_min_pct, 0.0..=98.0)
+                    .suffix("%")
+                    .text(lang.tr("Limite inicial", "Start limit")),
+            );
+            ui.add(
+                egui::Slider::new(follow_max_pct, 2.0..=100.0)
+                    .suffix("%")
+                    .text(lang.tr("Limite final", "End limit")),
+            );
+        }
+        ui.separator();
+        ui.label(
+            RichText::new(lang.tr("Vertical", "Vertical"))
+                .strong()
+                .size(10.0),
+        );
+        ui.checkbox(
+            vertical_pitch_follow,
+            lang.tr("Acompanhar a altura das notas", "Follow note pitch"),
+        );
+        if *vertical_pitch_follow {
+            ui.add(
+                egui::Slider::new(vertical_follow_smoothing_ms, 0.0..=1000.0)
+                    .suffix(" ms")
+                    .text(lang.tr("Suavidade", "Smoothing")),
+            );
+        }
+    })
+    .response
+    .on_hover_text(lang.tr(
+        "Como a visão acompanha a reprodução",
+        "How the view follows playback",
+    ));
+}
+
+/// Envelope batch actions offered by the piano-roll "Envelopes ▾" menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvelopeMenuAction {
+    Acpt,
+    P2P3,
+    P1P4,
+    Opt,
+    Reset,
+}
+
+impl EnvelopeMenuAction {
+    pub const ALL: [Self; 5] = [Self::Acpt, Self::P2P3, Self::P1P4, Self::Opt, Self::Reset];
+
+    fn label(self, lang: crate::config::AppLanguage) -> &'static str {
+        match self {
+            Self::Acpt => lang.tr("Crossfade automático (ACPT)", "Auto crossfade (ACPT)"),
+            Self::P2P3 => lang.tr("Suavizar transições (P2P3)", "Smooth transitions (P2P3)"),
+            Self::P1P4 => lang.tr("Zerar margens (P1P4)", "Zero margins (P1P4)"),
+            Self::Opt => lang.tr(
+                "Otimizar proporcionalmente (OPT)",
+                "Optimize proportionally (OPT)",
+            ),
+            Self::Reset => lang.tr(
+                "Restaurar padrão UTAU (RESET)",
+                "Reset to UTAU default (RESET)",
+            ),
+        }
+    }
+
+    fn tooltip(self, lang: crate::config::AppLanguage) -> &'static str {
+        match self {
+            Self::Acpt => lang.tr(
+                "Ajusta os envelopes ao overlap de cada nota.",
+                "Fits envelopes to each note's overlap.",
+            ),
+            Self::P2P3 => lang.tr(
+                "Suaviza o overlap entre notas e fonemas VC/CV.",
+                "Smooths overlap between notes and VC/CV phonemes.",
+            ),
+            Self::P1P4 => lang.tr("Define p1 = 0 e p4 = 0.", "Sets p1 = 0 and p4 = 0."),
+            Self::Opt => lang.tr(
+                "Otimiza envelopes e transições proporcionalmente à duração.",
+                "Optimizes envelopes and transitions proportionally to duration.",
+            ),
+            Self::Reset => lang.tr(
+                "Volta aos envelopes padrão UTAU (5/35/0/35).",
+                "Restores default UTAU envelopes (5/35/0/35).",
+            ),
+        }
+    }
+}
+
+pub fn draw_piano_roll_header(
+    ui: &mut egui::Ui,
+    theme: &ThemeConfig,
+    lang: crate::config::AppLanguage,
+    current_tool: &mut EditTool,
+    pitch_sub_tool: &mut PitchSubTool,
+    chord_quality: &mut crate::gui::types::ChordQuality,
+    annotation_tool: &mut crate::gui::types::AnnotationSubTool,
+    annotation_text: &mut String,
+    annotation_font_monospace: &mut bool,
+    annotation_font_size: &mut f32,
+    annotation_next_number: &mut u32,
+    annotation_countdown_bars: &mut u8,
+    annotation_color: &mut [u8; 4],
+    annotation_width: &mut f32,
+    request_undo: &mut bool,
+    show_envelope_handles: &mut bool,
+    grid_snap: &mut GridSnapOption,
+    bpm: f64,
+    px_per_ms: f32,
+) -> Option<EnvelopeMenuAction> {
+    let mut chosen_envelope_action = None;
+    Frame::none()
+        .fill(theme.bg_header_c32())
+        .stroke(Stroke::new(0.7_f32, theme.grid_line_sub_c32()))
+        .show(ui, |ui| {
+            ui.set_min_height(32.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(6.0);
+
+                let tools = [
+                    (EditTool::Pointer, "↖", "Selecionar e mover (1 / V)", "Select and move (1 / V)"),
+                    (EditTool::Pencil, "✎", "Inserir notas (2 / N)", "Draw notes (2 / N)"),
+                    (EditTool::Brush, "▤", "Pincel contínuo quantizado (3 / B)", "Continuous quantized brush (3 / B)"),
+                    (EditTool::PitchDraw, "∿", "Desenhar pitch (4 / P)", "Draw pitch (4 / P)"),
+                    (EditTool::Slice, "✂", "Cortar notas (5 / C)", "Split notes (5 / C)"),
+                    (EditTool::Eraser, "⌫", "Apagar notas (6 / E)", "Erase notes (6 / E)"),
+                    (EditTool::Annotation, "A", "Anotações (7 / D)", "Annotations (7 / D)"),
+                    (EditTool::Chord, "C+", "Carimbar acorde (8)", "Stamp chord (8)"),
+                    (EditTool::Audition, "♪", "Ouvir altura (9)", "Audition pitch (9)"),
+                ];
+                let mut selected_rect = None;
+                for (tool, icon, tip_pt, tip_en) in tools {
+                    let active = *current_tool == tool;
+                    let (fill, stroke, text) = toggle_style(
+                        ui,
+                        theme,
+                        egui::Id::new("tool_btn").with(icon),
+                        active,
+                        theme.accent_c32(),
+                        0.25,
+                    );
+                    let response = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(icon).size(15.0).color(text),
+                            )
+                            .min_size(Vec2::new(30.0, 28.0))
+                            .fill(fill)
+                            .stroke(stroke)
+                            .rounding(Rounding::same(4.0)),
+                        )
+                        .on_hover_text(lang.tr(tip_pt, tip_en));
+                    if active {
+                        selected_rect = Some(response.rect);
+                    }
+                    if response.clicked() {
+                        *current_tool = tool;
+                    }
+                }
+                paint_selection_slider(ui, theme, "edit_tools", selected_rect);
+
+                if *current_tool == EditTool::Chord {
+                    ui.separator();
+                    egui::ComboBox::from_id_salt("piano_roll_chord_quality")
+                        .selected_text(chord_quality.label(lang))
+                        .width(104.0)
+                        .show_ui(ui, |ui| {
+                            for quality in crate::gui::types::ChordQuality::ALL {
+                                ui.selectable_value(chord_quality, quality, quality.label(lang));
+                            }
+                        });
+                }
+
+                if *current_tool == EditTool::Annotation {
+                    ui.separator();
+                    let annotation_tools = [
+                        (crate::gui::types::AnnotationSubTool::Pen, lang.tr("Traço", "Pen")),
+                        (crate::gui::types::AnnotationSubTool::Highlighter, lang.tr("Marca-texto", "Highlighter")),
+                        (crate::gui::types::AnnotationSubTool::Line, lang.tr("Linha", "Line")),
+                        (crate::gui::types::AnnotationSubTool::Rectangle, lang.tr("Retângulo", "Rectangle")),
+                        (crate::gui::types::AnnotationSubTool::Ellipse, lang.tr("Elipse", "Ellipse")),
+                        (crate::gui::types::AnnotationSubTool::TextNote, lang.tr("Texto", "Text")),
+                        (crate::gui::types::AnnotationSubTool::Number, lang.tr("Número", "Number")),
+                        (crate::gui::types::AnnotationSubTool::Countdown, lang.tr("Contagem", "Countdown")),
+                        (crate::gui::types::AnnotationSubTool::Eraser, lang.tr("Borracha", "Eraser")),
+                    ];
+                    let selected = annotation_tools.iter()
+                        .find(|(tool, _)| tool == annotation_tool)
+                        .map(|(_, label)| *label)
+                        .unwrap_or("Traço");
+                    egui::ComboBox::from_id_salt("piano_roll_annotation_tool")
+                        .selected_text(selected)
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            for (tool, label) in annotation_tools {
+                                ui.selectable_value(annotation_tool, tool, label);
+                            }
+                        });
+                    match *annotation_tool {
+                        crate::gui::types::AnnotationSubTool::TextNote => {
+                            ui.add(egui::TextEdit::singleline(annotation_text)
+                                .desired_width(90.0)
+                                .hint_text(lang.tr("Texto", "Text")));
+                            egui::ComboBox::from_id_salt("piano_roll_annotation_font")
+                                .selected_text(if *annotation_font_monospace { "Mono" } else { "Sans" })
+                                .width(58.0)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(annotation_font_monospace, false, "Sans");
+                                    ui.selectable_value(annotation_font_monospace, true, "Mono");
+                                });
+                            ui.add(egui::Slider::new(annotation_font_size, 8.0..=32.0).text("px"));
+                        }
+                        crate::gui::types::AnnotationSubTool::Number => {
+                            ui.add(egui::DragValue::new(annotation_next_number).range(0..=9999));
+                        }
+                        crate::gui::types::AnnotationSubTool::Countdown => {
+                            ui.add(egui::Slider::new(annotation_countdown_bars, 1..=8)
+                                .text(lang.tr("compassos", "bars")));
+                        }
+                        crate::gui::types::AnnotationSubTool::Pen
+                        | crate::gui::types::AnnotationSubTool::Highlighter
+                        | crate::gui::types::AnnotationSubTool::Line
+                        | crate::gui::types::AnnotationSubTool::Rectangle
+                        | crate::gui::types::AnnotationSubTool::Ellipse => {
+                            ui.add(egui::Slider::new(annotation_width, 1.0..=10.0)
+                                .text(lang.tr("traço", "width")));
+                        }
+                        crate::gui::types::AnnotationSubTool::Eraser => {
+                            ui.label(lang.tr("Clique e arraste para apagar", "Click and drag to erase"));
+                        }
+                    }
+                    for color in [
+                        [255, 140, 60, 220], [240, 80, 90, 220], [80, 180, 255, 220],
+                        [100, 210, 145, 220], [245, 220, 100, 220], [240, 240, 240, 220],
+                    ] {
+                        let color32 = egui::Color32::from_rgba_unmultiplied(
+                            color[0], color[1], color[2], color[3],
+                        );
+                        if ui.add(egui::Button::new(" ")
+                            .min_size(Vec2::new(14.0, 18.0))
+                            .fill(color32)
+                            .stroke(Stroke::new(1.0_f32, theme.text_muted_c32())))
+                            .on_hover_text(lang.tr("Cor da anotação", "Annotation color"))
+                            .clicked()
+                        {
+                            *annotation_color = color;
+                        }
+                    }
+                    if ui.button("↶").on_hover_text(lang.tr(
+                        "Desfazer anotação (Ctrl/Cmd+Z)", "Undo annotation (Ctrl/Cmd+Z)",
+                    )).clicked() {
+                        *request_undo = true;
+                    }
+                }
+
+                if *current_tool == EditTool::PitchDraw {
+                    ui.separator();
+                    let pitch_modes = [
+                        (
+                            PitchSubTool::Freehand,
+                            "Livre",
+                            "Freehand",
+                            lang.tr(
+                                "Desenhar a curva base; clique nela para inserir um ponto.",
+                                "Draw the base curve; click it to insert a point.",
+                            ),
+                        ),
+                        (
+                            PitchSubTool::Line,
+                            "Reta",
+                            "Line",
+                            lang.tr("Desenhar um segmento reto.", "Draw a straight segment."),
+                        ),
+                        (
+                            PitchSubTool::Smooth,
+                            "Suave",
+                            "Smooth",
+                            lang.tr(
+                                "Suavizar pontos existentes.",
+                                "Smooth existing points.",
+                            ),
+                        ),
+                        (
+                            PitchSubTool::Vibrato,
+                            "Vibrato",
+                            "Vibrato",
+                            lang.tr(
+                                "Arraste do início desejado até o fim da nota; a altura do gesto define a profundidade.",
+                                "Drag from the desired start to the note end; vertical movement sets depth.",
+                            ),
+                        ),
+                    ];
+                    for (tool, label_pt, label_en, tooltip) in pitch_modes {
+                        let selected = *pitch_sub_tool == tool;
+                        let label = lang.tr(label_pt, label_en);
+                        let response = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(label)
+                                        .size(10.0)
+                                        .strong()
+                                        .color(if selected {
+                                            theme.accent_c32()
+                                        } else {
+                                            theme.text_muted_c32()
+                                        }),
+                                )
+                                .min_size(Vec2::new(42.0, 23.0))
+                                .fill(theme.c32_alpha(
+                                    theme.accent_color,
+                                    if selected { 0.20 } else { 0.035 },
+                                ))
+                                .stroke(Stroke::new(
+                                    if selected { 0.9_f32 } else { 0.4_f32 },
+                                    theme.c32_alpha(
+                                        theme.accent_color,
+                                        if selected { 0.82 } else { 0.18 },
+                                    ),
+                                ))
+                                .rounding(Rounding::same(5.0)),
+                            )
+                            .on_hover_text(tooltip);
+                        if response.clicked() {
+                            *pitch_sub_tool = tool;
+                        }
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new("━ Base")
+                            .color(theme.pitch_curve_c32())
+                            .strong(),
+                    )
+                    .on_hover_text(lang.tr("Curva base de pitch", "Base pitch curve"));
+                    ui.label(
+                        RichText::new("╌ Vib.")
+                            .color(theme.accent_c32())
+                            .strong(),
+                    )
+                    .on_hover_text(lang.tr(
+                        "Resultado do vibrato; ajuste separado da curva base",
+                        "Vibrato result; edited separately from the base curve",
+                    ));
+                }
+
+                ui.separator();
+                let env_color = if *show_envelope_handles {
+                    theme.accent_c32()
+                } else {
+                    theme.text_muted_c32()
+                };
+                ui.menu_button(
+                    RichText::new(lang.tr("Envelopes ▾", "Envelopes ▾"))
+                        .size(10.0)
+                        .color(env_color),
+                    |ui| {
+                        ui.set_min_width(220.0);
+                        ui.checkbox(
+                            show_envelope_handles,
+                            lang.tr(
+                                "Mostrar alças de envelope nas notas (O)",
+                                "Show envelope handles on notes (O)",
+                            ),
+                        );
+                        ui.separator();
+                        for action in EnvelopeMenuAction::ALL {
+                            if ui
+                                .button(action.label(lang))
+                                .on_hover_text(action.tooltip(lang))
+                                .clicked()
+                            {
+                                chosen_envelope_action = Some(action);
+                                ui.close_menu();
+                            }
+                        }
+                    },
+                )
+                .response
+                .on_hover_text(lang.tr(
+                    "Envelopes de volume e crossfades UTAU",
+                    "UTAU volume envelopes and crossfades",
+                ));
+
+                ui.separator();
+                ui.label(RichText::new(lang.tr("Grade", "Grid")).size(9.5).color(theme.text_muted_c32()));
+                let snap_options = [
+                    (GridSnapOption::Auto, lang.tr("Auto", "Auto")),
+                    (GridSnapOption::Freeform, lang.tr("Livre", "Off")),
+                    (GridSnapOption::Snap1_1, "1/1"),
+                    (GridSnapOption::Snap1_2, "1/2"),
+                    (GridSnapOption::Snap1_4, "1/4"),
+                    (GridSnapOption::Snap1_8, "1/8"),
+                    (GridSnapOption::Snap1_16, "1/16"),
+                    (GridSnapOption::Snap1_32, "1/32"),
+                    (GridSnapOption::Snap1_64, "1/64"),
+                    (GridSnapOption::Snap1_128, "1/128"),
+                    (GridSnapOption::Snap1_4T, "1/4T"),
+                    (GridSnapOption::Snap1_8T, "1/8T"),
+                    (GridSnapOption::Snap1_16T, "1/16T"),
+                    (GridSnapOption::Snap1_32T, "1/32T"),
+                    (GridSnapOption::Snap1_64T, "1/64T"),
+                    (GridSnapOption::Snap1_5, "1/5"),
+                    (GridSnapOption::Snap1_10, "1/10"),
+                    (GridSnapOption::Snap1_20, "1/20"),
+                    (GridSnapOption::Snap1_40, "1/40"),
+                    (GridSnapOption::Snap1_80, "1/80"),
+                ];
+                egui::ComboBox::from_id_salt("piano_roll_grid_snap")
+                    .selected_text(grid_snap.resolved_label_for(bpm, px_per_ms, lang))
+                    .width(72.0)
+                    .show_ui(ui, |ui| {
+                        for (option, label) in snap_options {
+                            ui.selectable_value(grid_snap, option, label);
+                        }
+                    });
+                ui.add_space(8.0);
+            });
+        });
+    chosen_envelope_action
 }
 
 pub fn draw_unified_toolbar(
@@ -201,7 +717,7 @@ pub fn draw_unified_toolbar(
     state: &mut TransportState,
     is_playing: bool,
     log_open: &mut bool,
-    current_tool: &mut EditTool,
+    _current_tool: &mut EditTool,
     _pitch_sub_tool: &mut PitchSubTool,
     _pitch_smooth_intensity: &mut f32,
     auto_scroll_mode: &mut AutoScrollMode,
@@ -213,25 +729,14 @@ pub fn draw_unified_toolbar(
     follow_max_pct: &mut f32,
     active_scale: &mut MusicalScale,
     scale_root_key: &mut u8,
-    px_per_ms: &mut f32,
+    _px_per_ms: &mut f32,
     _row_height: &mut f32,
-    show_arrangement: &mut bool,
-    show_drawer: &mut bool,
-    show_phonemes: &mut bool,
-    show_envelope: &mut bool,
-    show_inspector: &mut bool,
-    is_maximized: &mut bool,
     on_play: &mut dyn FnMut(),
     on_stop: &mut dyn FnMut(),
     on_export_wav: &mut dyn FnMut(),
     on_open_autopitch: &mut dyn FnMut(),
     on_quantize_snap: &mut dyn FnMut(),
     on_fix_overlaps: &mut dyn FnMut(),
-    on_envelope_acpt: &mut dyn FnMut(),
-    on_envelope_p2p3: &mut dyn FnMut(),
-    on_envelope_p1p4: &mut dyn FnMut(),
-    on_envelope_opt: &mut dyn FnMut(),
-    on_envelope_reset: &mut dyn FnMut(),
 ) {
     let touch_first = crate::gui::touch_first_layout(ui.ctx());
 
@@ -249,9 +754,7 @@ pub fn draw_unified_toolbar(
         Vec2::new(24.0, 24.0)
     };
 
-    // ==========================================
-    // SINGLE COMPACT LINE
-    // ==========================================
+    // The global transport and project actions stay in one horizontal strip.
     egui::ScrollArea::horizontal()
         .id_salt("toolbar_compact_scroll")
         .drag_to_scroll(true)
@@ -414,12 +917,6 @@ pub fn draw_unified_toolbar(
                             theme.accent_c32(),
                         ),
                         (
-                            &mut state.preview_selection_only,
-                            "Sel",
-                            lang.tr("Tocar apenas a seleção", "Play selection only"),
-                            theme.note_fill_c32(),
-                        ),
-                        (
                             &mut state.metronome_enabled,
                             "Metr",
                             lang.tr("Ativar metrônomo", "Enable metronome"),
@@ -442,175 +939,18 @@ pub fn draw_unified_toolbar(
                     }
 
                     ui.separator();
-                    let mut scroll_selected_rect = None;
-                    for (mode, label, tooltip) in [
-                        (
-                            AutoScrollMode::Off,
-                            "H:Off",
-                            lang.tr("Rolagem horizontal desligada", "Horizontal scrolling off"),
-                        ),
-                        (
-                            AutoScrollMode::StationaryCursor,
-                            "H:Cur",
-                            lang.tr(
-                                "Cursor horizontal estacionário",
-                                "Stationary horizontal cursor",
-                            ),
-                        ),
-                        (
-                            AutoScrollMode::PageScroll,
-                            "H:Pg",
-                            lang.tr("Rolagem horizontal por página", "Horizontal page scrolling"),
-                        ),
-                    ] {
-                        let selected = *auto_scroll_mode == mode;
-                        let (fill, stroke, text_color) = toggle_style(
-                            ui,
-                            theme,
-                            egui::Id::new("scroll_mode").with(label),
-                            selected,
-                            theme.accent_c32(),
-                            0.22,
-                        );
-                        let button = egui::Button::new(RichText::new(label).size(9.5).color(text_color))
-                            .min_size(Vec2::new(42.0, 18.0))
-                            .fill(fill)
-                            .stroke(stroke);
-                        let response = ui.add(button).on_hover_text(tooltip);
-                        if selected {
-                            scroll_selected_rect = Some(response.rect);
-                        }
-                        if response.clicked() {
-                            *auto_scroll_mode = mode;
-                        }
-                        if mode == AutoScrollMode::StationaryCursor {
-                            response.context_menu(|ui| {
-                                ui.label(lang.tr("Acompanhamento horizontal", "Horizontal follow"));
-                                ui.add(egui::Slider::new(horizontal_follow_smoothing_ms, 0.0..=1000.0).suffix(" ms").text(lang.tr("Suavidade", "Smoothing")));
-                                ui.add(egui::Slider::new(follow_cursor_pct, 0.0..=100.0).suffix("%").text(lang.tr("Posição do cursor", "Cursor position")));
-                                ui.add(egui::Slider::new(follow_min_pct, 0.0..=98.0).suffix("%").text(lang.tr("Limite inicial", "Start limit")));
-                                ui.add(egui::Slider::new(follow_max_pct, 2.0..=100.0).suffix("%").text(lang.tr("Limite final", "End limit")));
-                            });
-                        }
-                    }
-                    paint_selection_slider(ui, theme, "scroll_mode", scroll_selected_rect);
-
-                    let (v_fill, v_stroke, v_text) = toggle_style(
+                    draw_follow_menu(
                         ui,
                         theme,
-                        egui::Id::new("vertical_follow"),
-                        *vertical_pitch_follow,
-                        theme.note_fill_c32(),
-                        0.22,
+                        lang,
+                        auto_scroll_mode,
+                        vertical_pitch_follow,
+                        vertical_follow_smoothing_ms,
+                        horizontal_follow_smoothing_ms,
+                        follow_cursor_pct,
+                        follow_min_pct,
+                        follow_max_pct,
                     );
-                    let vertical_button = egui::Button::new(RichText::new("V:Nt").size(9.5).color(v_text))
-                        .min_size(Vec2::new(42.0, 18.0))
-                        .fill(v_fill)
-                        .stroke(v_stroke);
-                    let vertical_response = ui
-                        .add(vertical_button)
-                        .on_hover_text(lang.tr(
-                            "Acompanhar automaticamente as notas na vertical",
-                            "Automatically follow notes vertically",
-                        ))
-                        ;
-                    if vertical_response.clicked() {
-                        *vertical_pitch_follow = !*vertical_pitch_follow;
-                    }
-                    vertical_response.context_menu(|ui| {
-                        ui.label(lang.tr("Acompanhamento vertical", "Vertical follow"));
-                        ui.add(egui::Slider::new(vertical_follow_smoothing_ms, 0.0..=1000.0).suffix(" ms").text(lang.tr("Suavidade", "Smoothing")));
-                    });
-
-                });
-
-                // ── Card 2: Edit Tools ──
-                toolbar_card(ui, theme, "tools", |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-
-                    let tools = [
-                        (
-                            EditTool::Pointer,
-                            "Pnt",
-                            lang.tr("Selecionar / Mover (1 / V)", "Select / Move (1 / V)"),
-                        ),
-                        (
-                            EditTool::Pencil,
-                            "Pen",
-                            lang.tr("Inserir / Desenhar Nota (2 / N)", "Insert / Draw Note (2 / N)"),
-                        ),
-                        (
-                            EditTool::Brush,
-                            "Bru",
-                            lang.tr("Pincel Contínuo Quantizado (3 / B)", "Continuous Quantized Brush (3 / B)"),
-                        ),
-                        (
-                            EditTool::PitchDraw,
-                            "Pit",
-                            lang.tr("Desenhar Pitch / Curva (4 / P)", "Draw Pitch / Curve (4 / P)"),
-                        ),
-                        (
-                            EditTool::Slice,
-                            "Cut",
-                            lang.tr("Cortar / Dividir Nota (5 / C)", "Cut / Split Note (5 / C)"),
-                        ),
-                        (
-                            EditTool::Eraser,
-                            "Del",
-                            lang.tr("Apagar Notas (6 / E)", "Delete Notes (6 / E)"),
-                        ),
-                        (
-                            EditTool::Annotation,
-                            "Ann",
-                            lang.tr("Anotações e Desenhos (7 / D)", "Annotations & Drawing (7 / D)"),
-                        ),
-                    ];
-
-                    let mut tool_selected_rect = None;
-                    for (tool, label, tooltip) in tools {
-                        let is_selected = *current_tool == tool;
-                        let (bg_color, stroke_color, text_color) = toggle_style(
-                            ui,
-                            theme,
-                            egui::Id::new("tool_btn").with(label),
-                            is_selected,
-                            theme.accent_c32(),
-                            0.25,
-                        );
-
-                        let btn = egui::Button::new(
-                            RichText::new(label).strong().size(10.0).color(text_color),
-                        )
-                        .min_size(Vec2::new(26.0, 20.0))
-                        .fill(bg_color)
-                        .stroke(stroke_color)
-                        .rounding(Rounding::same(3.0));
-
-                        let resp = ui.add(btn).on_hover_text(tooltip);
-                        if is_selected {
-                            tool_selected_rect = Some(resp.rect);
-                        }
-                        if resp.clicked() {
-                            *current_tool = tool;
-                        }
-                    }
-                    paint_selection_slider(ui, theme, "edit_tools", tool_selected_rect);
-
-                    if *current_tool == EditTool::PitchDraw {
-                        ui.add_space(2.0);
-                        ui.separator();
-                        ui.add_space(1.0);
-
-                        ui.label(
-                            RichText::new(lang.tr("Pontos / segmentos", "Points / segments"))
-                                .small()
-                                .color(theme.accent_c32()),
-                        )
-                        .on_hover_text(lang.tr(
-                            "Clique na curva para criar um ponto; arraste para editar; clique direito para excluir ou escolher a forma.",
-                            "Click the curve to create a point; drag to edit; right-click to delete or choose the shape.",
-                        ));
-                    }
                 });
 
                 // ── Card 3: BPM + Grid Snap ──
@@ -626,64 +966,14 @@ pub fn draw_unified_toolbar(
                     .on_hover_text(
                         lang.tr("Andamento (Batidas por Minuto)", "Tempo (Beats Per Minute)"),
                     );
-
-                    let snap_options = [
-                        (
-                            GridSnapOption::Auto,
-                            lang.tr("Auto (Adaptativo ao Zoom)", "Auto (Adaptive to Zoom)"),
-                        ),
-                        (GridSnapOption::Freeform, lang.tr("Livre", "Off")),
-                        (GridSnapOption::Snap1_1, "1/1"),
-                        (GridSnapOption::Snap1_2, "1/2"),
-                        (GridSnapOption::Snap1_4, "1/4"),
-                        (GridSnapOption::Snap1_8, "1/8"),
-                        (GridSnapOption::Snap1_16, "1/16"),
-                        (GridSnapOption::Snap1_32, "1/32"),
-                        (GridSnapOption::Snap1_64, "1/64"),
-                        (GridSnapOption::Snap1_128, "1/128"),
-                        (GridSnapOption::Snap1_4T, "1/4T (1/6)"),
-                        (GridSnapOption::Snap1_8T, "1/8T (1/12)"),
-                        (GridSnapOption::Snap1_16T, "1/16T (1/24)"),
-                        (GridSnapOption::Snap1_32T, "1/32T (1/48)"),
-                        (GridSnapOption::Snap1_64T, "1/64T (1/96)"),
-                        (GridSnapOption::Snap1_5, "1/5"),
-                        (GridSnapOption::Snap1_10, "1/10"),
-                        (GridSnapOption::Snap1_20, "1/20"),
-                        (GridSnapOption::Snap1_40, "1/40"),
-                        (GridSnapOption::Snap1_80, "1/80"),
-                    ];
-
-                    egui::ComboBox::from_id_salt("grid_snap_combo_unified")
-                        .selected_text(
-                            state
-                                .grid_snap
-                                .resolved_label_for(state.bpm, *px_per_ms, lang),
-                        )
-                        .width(60.0)
-                        .show_ui(ui, |ui| {
-                            for (opt, label) in snap_options {
-                                ui.selectable_value(&mut state.grid_snap, opt, label);
-                            }
-                        });
                 });
 
                 // ── Card 4: Pre-tunning + Export ──
                 toolbar_card(ui, theme, "export_actions", |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
-
-                    let autopitch_btn = egui::Button::new(
-                        RichText::new("Pre-tunning")
-                            .strong()
-                            .size(10.0)
-                            .color(theme.accent_c32()),
-                    )
-                    .min_size(Vec2::new(65.0, 20.0))
-                    .fill(theme.c32_alpha(theme.accent_color, 0.15))
-                    .stroke(Stroke::new(1.0_f32, theme.accent_c32()))
-                    .rounding(Rounding::same(3.0));
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
 
                     if ui
-                        .add(autopitch_btn)
+                        .add(theme.secondary_button("Pre-tunning", 64.0))
                         .on_hover_text(lang.tr(
                             "Pre-tunning: Gerar curvas de afinação orgânicas",
                             "Pre-tunning: Generate organic pitch curves",
@@ -693,18 +983,8 @@ pub fn draw_unified_toolbar(
                         on_open_autopitch();
                     }
 
-                    let export_btn = egui::Button::new(
-                        RichText::new(lang.tr("Exportar", "Export"))
-                            .size(10.0)
-                            .color(theme.text_primary_c32()),
-                    )
-                    .min_size(Vec2::new(50.0, 20.0))
-                    .fill(theme.bg_header_c32())
-                    .stroke(Stroke::new(1.0_f32, theme.grid_line_bar_c32()))
-                    .rounding(Rounding::same(3.0));
-
                     if ui
-                        .add(export_btn)
+                        .add(theme.primary_button(lang.tr("Exportar", "Export"), 54.0))
                         .on_hover_text(lang.tr(
                             "Exportar áudio (WAV, FLAC, RAW PCM)",
                             "Export audio (WAV, FLAC, RAW PCM)",
@@ -715,205 +995,12 @@ pub fn draw_unified_toolbar(
                     }
                 });
 
-                // ── Card 5: UTAU Envelopes & Crossfades (ACPT, P2P3, P1P4, OPT, RESET) ──
-                toolbar_card(ui, theme, "envelopes", |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-
-                    let env_buttons: [(&str, &str, &mut dyn FnMut(), Color32); 5] = [
-                        (
-                            "ACPT",
-                            lang.tr(
-                                "ACPT: Ajustar envelopes ao overlap (Auto Crossfade UTAU)",
-                                "ACPT: Auto-adjust envelope crossfades to overlap (UTAU Auto Crossfade)",
-                            ),
-                            on_envelope_acpt,
-                            ui.visuals().hyperlink_color,
-                        ),
-                        (
-                            "P2P3",
-                            lang.tr(
-                                "P2P3: Suavizar transição de overlap entre notas e fonemas VC/CV",
-                                "P2P3: Smooth overlap transition between notes and VC/CV phonemes",
-                            ),
-                            on_envelope_p2p3,
-                            ui.visuals().hyperlink_color,
-                        ),
-                        (
-                            "P1P4",
-                            lang.tr(
-                                "P1P4: Ajustar margens de envelope (p1=0, p4=0)",
-                                "P1P4: Zero envelope margins (p1=0, p4=0)",
-                            ),
-                            on_envelope_p1p4,
-                            ui.visuals().text_color().linear_multiply(0.72),
-                        ),
-                        (
-                            "OPT",
-                            lang.tr(
-                                "OPT: Otimizar envelopes e transições proporcionalmente",
-                                "OPT: Optimize envelopes and transitions proportionally",
-                            ),
-                            on_envelope_opt,
-                            ui.visuals().hyperlink_color,
-                        ),
-                        (
-                            "RESET",
-                            lang.tr(
-                                "RESET: Restaurar envelopes de volume para o padrão UTAU (5/35/0/35)",
-                                "RESET: Reset volume envelopes to default UTAU (5/35/0/35)",
-                            ),
-                            on_envelope_reset,
-                            ui.visuals().warn_fg_color,
-                        ),
-                    ];
-
-                    for (label, tooltip, action, text_color) in env_buttons {
-                        let btn = egui::Button::new(
-                            RichText::new(label)
-                                .strong()
-                                .size(9.5)
-                                .color(text_color),
-                        )
-                        .min_size(Vec2::new(24.0, 18.0))
-                        .fill(theme.bg_header_c32())
-                        .stroke(Stroke::new(1.0_f32, theme.grid_line_sub_c32()))
-                        .rounding(Rounding::same(3.0));
-
-                        if ui.add(btn).on_hover_text(tooltip).clicked() {
-                            action();
-                        }
-                    }
-                });
-
-                // ── Card 6: Panels ──
-                toolbar_card(ui, theme, "panels", |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-
-                    let toggles: [(&mut bool, &str, &str, &str); 5] = [
-                        (
-                            show_arrangement,
-                            lang.tr("Arr", "Arr"),
-                            lang.tr(
-                                "Painel de Arranjo / Multifaixas (A)",
-                                "Arrangement / Multitrack Panel (A)",
-                            ),
-                            "panel_btn_arrangement",
-                        ),
-                        (
-                            show_drawer,
-                            lang.tr("Par", "Par"),
-                            lang.tr(
-                                "Painel de Parâmetros e Expressões (Tab)",
-                                "Parameters & Expressions Panel (Tab)",
-                            ),
-                            "panel_btn_drawer",
-                        ),
-                        (
-                            show_phonemes,
-                            lang.tr("Fon", "Pho"),
-                            lang.tr(
-                                "Régua de Fonemas e Envelopes do oto.ini (Alt+O)",
-                                "Phoneme & oto.ini Envelope Ruler (Alt+O)",
-                            ),
-                            "panel_btn_phonemes",
-                        ),
-                        (
-                            show_envelope,
-                            lang.tr("Env", "Env"),
-                            lang.tr(
-                                "Exibir / Editar Envelopes de Volume (O)",
-                                "Show / Edit Volume Envelopes (O)",
-                            ),
-                            "panel_btn_envelope",
-                        ),
-                        (
-                            show_inspector,
-                            lang.tr("Ins", "Ins"),
-                            lang.tr(
-                                "Inspetor contextual (Cmd+B / Ctrl+B)",
-                                "Contextual Inspector (Cmd+B / Ctrl+B)",
-                            ),
-                            "panel_btn_inspector",
-                        ),
-                    ];
-
-                    for (flag, label, tooltip, id_str) in toggles {
-                        let active = *flag;
-                        let (bg, stroke, color) = toggle_style(
-                            ui,
-                            theme,
-                            egui::Id::new("panel_toggle").with(label),
-                            active,
-                            theme.accent_c32(),
-                            0.25,
-                        );
-
-                        let btn = egui::Button::new(RichText::new(label).size(9.5).color(color))
-                            .min_size(Vec2::new(24.0, 20.0))
-                            .fill(bg)
-                            .stroke(stroke)
-                            .rounding(Rounding::same(3.0));
-
-                        let resp = ui.add(btn).on_hover_text(tooltip);
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new(id_str), resp.rect));
-
-                        if resp.clicked() {
-                            *flag = !*flag;
-                            if *flag && *is_maximized {
-                                *is_maximized = false;
-                            }
-                        }
-                    }
-
-                    // Maximize
-                    let max_active = *is_maximized;
-                    let (max_bg, max_stroke, max_color) = toggle_style(
-                        ui,
-                        theme,
-                        egui::Id::new("panel_max_btn"),
-                        max_active,
-                        theme.accent_c32(),
-                        0.35,
-                    );
-                    let max_btn = egui::Button::new(RichText::new("⛶").size(10.0).color(max_color))
-                        .min_size(Vec2::new(20.0, 20.0))
-                        .fill(max_bg)
-                        .stroke(max_stroke)
-                        .rounding(Rounding::same(3.0));
-
-                    if ui
-                        .add(max_btn)
-                        .on_hover_text(lang.tr(
-                            "Maximizar / Focar Piano Roll (Shift+F / Alt+M)",
-                            "Maximize / Focus Piano Roll (Shift+F / Alt+M)",
-                        ))
-                        .clicked()
-                    {
-                        *is_maximized = !*is_maximized;
-                        if !*is_maximized && !*show_arrangement && !*show_inspector && !*show_phonemes {
-                            *show_arrangement = true;
-                            *show_inspector = true;
-                            *show_phonemes = true;
-                        }
-                    }
-                });
-
                 // ── Card 6: ⋯ More (Popover) ──
-                let more_btn = egui::Button::new(
-                    RichText::new("⋯")
-                        .size(12.0)
-                        .strong()
-                        .color(theme.text_muted_c32()),
-                )
-                .min_size(Vec2::new(24.0, 20.0))
-                .fill(theme.bg_header_c32())
-                .stroke(Stroke::new(1.0_f32, theme.grid_line_sub_c32()))
-                .rounding(Rounding::same(3.0));
+                let more_btn = theme.icon_button("⋯");
 
                 let more_response = ui.add(more_btn).on_hover_text(lang.tr(
-                    "Mais: Loop, Metrônomo, Escalas, Rolagem…",
-                    "More: Loop, Metronome, Scales, Scroll…",
+                    "Mais: seleção, loop A–B, contagem, escala, console…",
+                    "More: selection, A–B loop, count-in, scale, console…",
                 ));
 
                 let popup_id = ui.make_persistent_id("toolbar_more_popup");
@@ -1094,11 +1181,16 @@ pub fn draw_unified_toolbar(
                                 .unwrap_or("C");
 
                             ui.menu_button(
-                                RichText::new(root_label).size(10.5).color(theme.text_primary_c32()),
+                                RichText::new(root_label)
+                                    .size(10.5)
+                                    .color(theme.text_primary_c32()),
                                 |ui| {
                                     for (k_idx, k_name) in ROOT_NOTE_NAMES.iter().enumerate() {
                                         if ui
-                                            .selectable_label(*scale_root_key as usize == k_idx, *k_name)
+                                            .selectable_label(
+                                                *scale_root_key as usize == k_idx,
+                                                *k_name,
+                                            )
                                             .clicked()
                                         {
                                             *scale_root_key = k_idx as u8;
@@ -1115,7 +1207,10 @@ pub fn draw_unified_toolbar(
                                 |ui| {
                                     for scale in MusicalScale::ALL {
                                         if ui
-                                            .selectable_label(*active_scale == scale, scale.display_name())
+                                            .selectable_label(
+                                                *active_scale == scale,
+                                                scale.display_name(),
+                                            )
                                             .clicked()
                                         {
                                             *active_scale = scale;
@@ -1184,17 +1279,6 @@ pub fn draw_unified_toolbar(
                     )
                     .on_hover_text(lang.tr("Volume Geral de Saída", "Master Output Volume"));
                 });
-
-                // ── Inline status (replaces marquee) ──
-                if !state.voicebank_name.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!("🎤 {}", &state.voicebank_name))
-                            .size(9.5)
-                            .color(theme.text_muted_c32()),
-                    )
-                    .on_hover_text(lang.tr("Voicebank carregado", "Loaded voicebank"));
-                }
             });
         });
 }

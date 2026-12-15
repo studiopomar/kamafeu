@@ -7,6 +7,19 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ---
 
+## [4.0.0] — Disco (em desenvolvimento)
+
+### Identidade e interface
+- Início da série principal Disco, com a versão do pacote atualizada para
+  `4.0.0` e títulos nativos usando a versão e o codinome centrais.
+- Novo preset padrão Disco Studio, com cores inspiradas em discos de vinil e
+  rótulos impressos;
+  Calafate permanece disponível e temas salvos continuam preservados.
+- Transporte mantido em faixa horizontal também no modo modular, com rolagem
+  horizontal para janelas menores.
+- Arrangement com altura inicial adaptada ao número de faixas e mais espaço
+  redimensionável para projetos com várias faixas.
+
 ## [3.0.0] — Calafate
 
 Esta versão inaugura a nova série principal do Kamafeu Studio. O codinome
@@ -96,7 +109,7 @@ acompanhar a versão em interfaces nativas, documentação e pacotes.
   `hello`).
 - A seção de extensões do README foi alinhada à ABI atual, incluindo tipos
   não-renderizantes e `limitations`.
-- `docs/render-provenance.md` agora documenta os mapeamentos de flags de
+- `docs/architecture/render-provenance.md` documenta os mapeamentos de flags de
   breathiness/gender por perfil de resampler e sua precedência literal.
 - A interface informa as limitações de engines externas em Android/WASM e
   oferece a matriz verificável por `kamafeu platform-info --json`.
@@ -251,7 +264,7 @@ acompanhar a versão em interfaces nativas, documentação e pacotes.
   agora permanece sob controle exclusivo do envelope do wavtool, impedindo que
   fonemas VC/CV sejam artificialmente elevados durante o overlap.
 - Adicionado o plano de ação e os critérios de aceite em
-  `docs/plano-acao-transicoes-e-tema.md`.
+  `docs/design/plano-acao-transicoes-e-tema.md`.
 
 ### Reprodutibilidade e extensões
 - Corrigida a reprodução progressiva: se o worker de renderização desconectar
@@ -281,7 +294,7 @@ acompanhar a versão em interfaces nativas, documentação e pacotes.
 - Exportações podem gerar sidecars '.kamafeu.json' para auditoria e reprodução.
 - Manifests de extensão agora declaram 'capabilities' e 'permissions', com
   validação de identificadores e exposição no catálogo CLI.
-- Documentado o contrato de extensões em 'docs/extensoes.md'.
+- Documentado o contrato de extensões em `docs/development/extensoes.md`.
 
 ## [1.0.2-rc.1] - 2026-09-19
 

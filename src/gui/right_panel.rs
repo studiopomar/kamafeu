@@ -583,6 +583,30 @@ pub fn draw_right_panel(
                         );
                     });
 
+                    ui.horizontal(|ui| {
+                        if ui
+                            .radio_value(
+                                selected_resampler,
+                                crate::drivers::TAINAH_NEURAL_RESAMPLER_LABEL.to_string(),
+                                format!("{} [Experimental Vocoder]", crate::drivers::TAINAH_NEURAL_RESAMPLER_LABEL),
+                            )
+                            .clicked()
+                        {
+                            *custom_resampler_path = Some(
+                                crate::drivers::KnownResampler::TainahNeural
+                                    .find_executable()
+                                    .unwrap_or_else(|| {
+                                        crate::drivers::KnownResampler::TainahNeural.default_path()
+                                    }),
+                            );
+                        }
+                        ui.label(
+                            RichText::new("neural")
+                                .size(9.0)
+                                .color(theme.note_selected_stroke_c32()),
+                        );
+                    });
+
                     for profile in crate::drivers::KnownResampler::ALL {
                         ui.horizontal(|ui| {
                             if ui
@@ -601,18 +625,20 @@ pub fn draw_right_panel(
                                 if matches!(
                                     profile,
                                     crate::drivers::KnownResampler::Catalina
+                                        | crate::drivers::KnownResampler::TainahNeural
                                         | crate::drivers::KnownResampler::HifisamplerRs
                                 ) {
-                                    let _ = crate::drivers::resampler_driver::ensure_hifisampler_ready();
+                                    let _ = crate::drivers::resampler_driver::ensure_hifisampler_profile_ready(profile);
                                 }
                             }
 
                             if matches!(
                                 profile,
                                 crate::drivers::KnownResampler::Catalina
+                                    | crate::drivers::KnownResampler::TainahNeural
                                     | crate::drivers::KnownResampler::HifisamplerRs
                             ) {
-                                if let Ok(ref msg) = crate::drivers::resampler_driver::ensure_hifisampler_ready() {
+                                if let Ok(ref msg) = crate::drivers::resampler_driver::ensure_hifisampler_profile_ready(profile) {
                                     ui.label(
                                         RichText::new("pronto (ONNX)")
                                             .size(9.0)
@@ -757,6 +783,20 @@ pub fn draw_right_panel(
                             });
                         }
                     }
+
+                    ui.label(
+                        RichText::new(format!("Selecionado: {}", selected_wavtool))
+                            .size(10.0)
+                            .strong()
+                            .color(ui.visuals().hyperlink_color),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Será usado na próxima reprodução ou exportação de áudio.",
+                        )
+                        .size(9.5)
+                        .color(theme.text_muted_c32()),
+                    );
 
                     if !selected_wavtool.contains("Native") && !selected_wavtool.contains("Nativo") {
                         let selected_profile = crate::drivers::KnownWavtool::from_label(selected_wavtool);

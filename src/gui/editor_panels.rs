@@ -66,13 +66,228 @@ impl KamafeuStudioApp {
         ));
     }
 
+    /// VS Code-style global status bar at the bottom of the window showing
+    /// render status (clickable to open the render log), current note selection,
+    /// cursor/playhead time, and active singer/engine.
+    fn draw_global_status_bar(&mut self, ctx: &egui::Context) {
+        let lang = self.config.language;
+        let theme = &self.config.theme;
+        let bg = theme.bg_header_c32();
+        let border = egui::Stroke::new(0.8_f32, theme.grid_line_sub_c32());
+        let muted = theme.text_muted_c32();
+        let text_primary = theme.text_primary_c32();
+        let accent = theme.accent_c32();
+
+        let total_duration_ms = self
+            .project
+            .parts
+            .iter()
+            .map(|part| {
+                part.position_ms
+                    + part
+                        .notes
+                        .iter()
+                        .map(|note| note.position_ms + note.duration_ms)
+                        .fold(0.0_f64, f64::max)
+            })
+            .chain(
+                self.project
+                    .wave_parts
+                    .iter()
+                    .map(|wave| wave.position_ms + wave.duration_ms.max(30_000.0)),
+            )
+            .fold(0.0_f64, f64::max);
+
+        let playback_status = crate::gui::piano_roll::TimelinePlaybackStatus {
+            is_rendering: self.render_rx.is_some()
+                || self.direct_playback_rx.is_some()
+                || self.export_in_progress,
+            is_playing: self.piano_roll_state.is_playing,
+            render_progress: self.render_progress,
+            render_event: self.render_progress_event,
+            elapsed_seconds: self
+                .render_progress_started_at
+                .map(|started| started.elapsed().as_secs_f64())
+                .unwrap_or(0.0),
+            is_exporting: self.render_task_kind == Some(super::RenderTaskKind::Export),
+            language: lang,
+            title: &self.render_status_title,
+            message: &self.transport_state.status_message,
+            engine: &self.selected_resampler,
+            total_duration_ms,
+            has_error: self.transport_state.status_message.starts_with("Erro")
+                || self.transport_state.status_message.starts_with("Error"),
+        };
+
+        let (badge_label, detail_text, progress, is_error) =
+            crate::gui::piano_roll::minimap::summarize_playback_status(
+                playback_status,
+                self.piano_roll_state.playhead_ms,
+            );
+
+        // Selection summary
+        let active_track = self.active_track_index;
+        let part_notes = self
+            .project
+            .parts
+            .iter()
+            .find(|p| p.track_index == active_track)
+            .or_else(|| self.project.parts.first())
+            .map(|p| p.notes.as_slice())
+            .unwrap_or(&[]);
+        let sel_count = self.piano_roll_state.selected_note_indices.len();
+        let selection_summary = if sel_count > 1 {
+            format!(
+                "{sel_count} {}",
+                lang.tr("notas selecionadas", "notes selected")
+            )
+        } else if let Some(idx) = self.piano_roll_state.selected_note_index.or_else(|| {
+            self.piano_roll_state
+                .selected_note_indices
+                .iter()
+                .copied()
+                .next()
+        }) {
+            if let Some(note) = part_notes.get(idx) {
+                format!(
+                    "{} \"{}\" ({:.0} ms)",
+                    note.pitch, note.lyric, note.duration_ms
+                )
+            } else {
+                lang.tr("1 nota selecionada", "1 note selected").to_string()
+            }
+        } else {
+            lang.tr("Sem seleção", "No selection").to_string()
+        };
+
+        // Cursor time & bar.beat
+        let playhead_ms = self.piano_roll_state.playhead_ms.max(0.0);
+        let beat_ms = (60_000.0 / self.project.bpm.max(1.0)).max(1.0);
+        let num = self.project.time_signature_numerator.max(1) as f64;
+        let total_beats = playhead_ms / beat_ms;
+        let bar = (total_beats / num).floor() as usize + 1;
+        let beat = (total_beats % num).floor() as usize + 1;
+        let mins = (playhead_ms / 60_000.0).floor() as u64;
+        let secs = (playhead_ms % 60_000.0) / 1000.0;
+        let cursor_summary = format!(
+            "{} {mins:02}:{secs:06.3} · {}.{}",
+            lang.tr("Cursor", "Cursor"),
+            bar,
+            beat
+        );
+
+        let singer_name = self
+            .project
+            .tracks
+            .get(active_track)
+            .filter(|t| !t.singer.is_empty())
+            .map(|t| t.singer.as_str())
+            .or_else(|| {
+                (!self.transport_state.voicebank_name.is_empty())
+                    .then_some(self.transport_state.voicebank_name.as_str())
+            })
+            .unwrap_or_else(|| lang.tr("Sem cantor", "No singer"));
+        let engine_summary = if self.selected_resampler.is_empty() {
+            singer_name.to_string()
+        } else {
+            format!("{singer_name} · {}", self.selected_resampler)
+        };
+
+        let mut toggle_log = false;
+        TopBottomPanel::bottom("global_status_bar")
+            .exact_height(22.0)
+            .frame(
+                Frame::none()
+                    .fill(bg)
+                    .stroke(border)
+                    .inner_margin(egui::Margin::symmetric(8.0, 2.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                    let badge_color = if is_error {
+                        ui.visuals().error_fg_color
+                    } else if playback_status.is_rendering {
+                        accent
+                    } else {
+                        muted
+                    };
+                    let status_btn = egui::Button::new(
+                        egui::RichText::new(format!("● {badge_label}"))
+                            .size(9.5)
+                            .strong()
+                            .color(badge_color),
+                    )
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(egui::vec2(54.0, 18.0));
+                    if ui
+                        .add(status_btn)
+                        .on_hover_text(lang.tr(
+                            "Clique para abrir/fechar o console de renderização",
+                            "Click to toggle render console",
+                        ))
+                        .clicked()
+                    {
+                        toggle_log = true;
+                    }
+
+                    if playback_status.is_rendering {
+                        let frac = progress.unwrap_or(0.0).clamp(0.0, 1.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(72.0)
+                                .desired_height(6.0),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("{:.0}%", frac * 100.0))
+                                .monospace()
+                                .size(9.0)
+                                .color(accent),
+                        );
+                    }
+
+                    ui.label(
+                        egui::RichText::new(&detail_text)
+                            .size(9.5)
+                            .color(if is_error {
+                                ui.visuals().error_fg_color
+                            } else {
+                                text_primary
+                            }),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                        ui.label(
+                            egui::RichText::new(&cursor_summary)
+                                .monospace()
+                                .size(9.5)
+                                .color(text_primary),
+                        );
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(&selection_summary)
+                                .size(9.5)
+                                .color(if sel_count > 0 { accent } else { muted }),
+                        );
+                        ui.separator();
+                        ui.label(egui::RichText::new(&engine_summary).size(9.5).color(muted));
+                    });
+                });
+            });
+
+        if toggle_log {
+            self.render_log_window_open = !self.render_log_window_open;
+        }
+    }
+
     pub(super) fn update_editor_panels(&mut self, ctx: &egui::Context) {
         self.audio_player
             .set_master_fx(&self.project.master_fx.clone().unwrap_or_default());
         self.render_menu_bar(ctx);
 
         let is_modular = self.config.layout.modular_workspace;
-        let toolbar_title = self.config.language.tr("Controles", "Controls");
         let toolbar_fill = self.config.theme.elevated_surface_c32();
         let toolbar_stroke = self.config.theme.card_stroke();
         self.transport_state.motion = self.animation_policy().allows_motion();
@@ -85,11 +300,6 @@ impl KamafeuStudioApp {
             let mut export_clicked = false;
             let mut quantize_clicked = false;
             let mut fix_overlaps_clicked = false;
-            let mut env_acpt_clicked = false;
-            let mut env_p2p3_clicked = false;
-            let mut env_p1p4_clicked = false;
-            let mut env_opt_clicked = false;
-            let mut env_reset_clicked = false;
             let follow_before = (
                 self.piano_roll_state.vertical_follow_smoothing_ms,
                 self.piano_roll_state.horizontal_follow_smoothing_ms,
@@ -120,23 +330,12 @@ impl KamafeuStudioApp {
                 &mut self.piano_roll_state.scale_root_key,
                 &mut self.piano_roll_state.px_per_ms,
                 &mut self.piano_roll_state.row_height,
-                &mut self.piano_roll_state.show_arrangement_view,
-                &mut self.piano_roll_state.show_parameters_drawer,
-                &mut self.piano_roll_state.show_phoneme_ruler,
-                &mut self.piano_roll_state.show_envelope_handles,
-                &mut self.piano_roll_state.show_inspector,
-                &mut self.piano_roll_state.is_maximized,
                 &mut || play_clicked = true,
                 &mut || stop_clicked = true,
                 &mut || export_clicked = true,
                 &mut || self.autopitch_window_open = true,
                 &mut || quantize_clicked = true,
                 &mut || fix_overlaps_clicked = true,
-                &mut || env_acpt_clicked = true,
-                &mut || env_p2p3_clicked = true,
-                &mut || env_p1p4_clicked = true,
-                &mut || env_opt_clicked = true,
-                &mut || env_reset_clicked = true,
             );
             let follow_after = (
                 self.piano_roll_state.vertical_follow_smoothing_ms,
@@ -159,21 +358,6 @@ impl KamafeuStudioApp {
             }
             if fix_overlaps_clicked {
                 self.fix_overlapping_notes();
-            }
-            if env_acpt_clicked {
-                self.apply_envelope_acpt();
-            }
-            if env_p2p3_clicked {
-                self.apply_envelope_p2p3();
-            }
-            if env_p1p4_clicked {
-                self.apply_envelope_p1p4();
-            }
-            if env_opt_clicked {
-                self.apply_envelope_opt();
-            }
-            if env_reset_clicked {
-                self.apply_envelope_reset();
             }
 
             self.audio_player
@@ -247,22 +431,168 @@ impl KamafeuStudioApp {
             return;
         }
 
-        if is_modular {
-            egui::Window::new(toolbar_title)
-                .id(egui::Id::new("workspace_toolbar"))
-                .default_pos((40.0, 28.0))
-                .default_size((820.0, 74.0))
-                .min_size((360.0, 48.0))
-                .frame(Frame::none().fill(toolbar_fill).stroke(toolbar_stroke))
-                .show(ctx, &mut draw_toolbar);
-        } else {
-            TopBottomPanel::top("top_unified_control_panel")
-                .exact_height(32.0)
-                .frame(Frame::none().fill(toolbar_fill).stroke(toolbar_stroke))
-                .show(ctx, &mut draw_toolbar);
-        }
+        TopBottomPanel::top("top_unified_control_panel")
+            .exact_height(42.0)
+            .frame(Frame::none().fill(toolbar_fill).stroke(toolbar_stroke))
+            .show(ctx, |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("global_toolbar_horizontal")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| draw_toolbar(ui));
+            });
+
+        self.draw_global_status_bar(ctx);
 
         let vocal_mode_params_before = self.vocal_mode_params.clone();
+        if !is_mobile && !is_modular {
+            let rail_bg = self.config.theme.bg_panel_c32();
+            let rail_accent = self.config.theme.accent_c32();
+            let rail_muted = self.config.theme.text_muted_c32();
+            let rail_border = self.config.theme.card_stroke();
+            let lang = self.config.language;
+            SidePanel::right("synthv_navigation_rail")
+                .exact_width(42.0)
+                .frame(Frame::none().fill(rail_bg).stroke(rail_border))
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 5.0);
+                    let rail_button =
+                        |ui: &mut egui::Ui, icon: &str, active: bool, tooltip: &str| {
+                            ui.add_sized(
+                                [34.0, 34.0],
+                                egui::Button::new(egui::RichText::new(icon).color(if active {
+                                    rail_accent
+                                } else {
+                                    rail_muted
+                                }))
+                                .fill(if active {
+                                    rail_accent.linear_multiply(0.20)
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if active { rail_accent } else { rail_bg },
+                                )),
+                            )
+                            .on_hover_text(tooltip)
+                        };
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+
+                        // Right dock pages: the rail is the only switcher.
+                        for (tab, icon, tooltip) in [
+                            (
+                                0_u8,
+                                "♩",
+                                lang.tr(
+                                    "Inspetor: voz, nota e motor (Cmd+B)",
+                                    "Inspector: voice, note and engine (Cmd+B)",
+                                ),
+                            ),
+                            (1_u8, "◈", lang.tr("Efeitos da faixa", "Track effects")),
+                        ] {
+                            let active = self.piano_roll_state.show_inspector
+                                && self.config.layout.right_dock_tab == tab;
+                            let response = rail_button(ui, icon, active, tooltip);
+                            if tab == 0 {
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        egui::Id::new("panel_btn_inspector"),
+                                        response.rect,
+                                    )
+                                });
+                            }
+                            if response.clicked() {
+                                let show = !active;
+                                self.piano_roll_state.show_inspector = show;
+                                self.config.layout.show_inspector = show;
+                                self.config.layout.right_dock_tab = tab;
+                                if show {
+                                    self.piano_roll_state.is_maximized = false;
+                                }
+                                self.persist_config();
+                            }
+                        }
+
+                        ui.add_space(4.0);
+                        ui.separator();
+
+                        // Editor panels around the piano roll.
+                        let arrangement_active = self.piano_roll_state.show_arrangement_view;
+                        let response = rail_button(
+                            ui,
+                            "▤",
+                            arrangement_active,
+                            lang.tr("Arranjo e faixas (A)", "Arrangement & tracks (A)"),
+                        );
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("panel_btn_arrangement"), response.rect)
+                        });
+                        if response.clicked() {
+                            self.piano_roll_state.show_arrangement_view = !arrangement_active;
+                            self.config.layout.show_arrangement_view = !arrangement_active;
+                            if !arrangement_active {
+                                self.piano_roll_state.is_maximized = false;
+                            }
+                            self.persist_config();
+                        }
+
+                        let parameters_active = self.piano_roll_state.show_parameters_drawer;
+                        let response = rail_button(
+                            ui,
+                            "∿",
+                            parameters_active,
+                            lang.tr(
+                                "Parâmetros e expressões (Tab)",
+                                "Parameters & expressions (Tab)",
+                            ),
+                        );
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("panel_btn_drawer"), response.rect)
+                        });
+                        if response.clicked() {
+                            self.piano_roll_state.show_parameters_drawer = !parameters_active;
+                            self.config.layout.show_parameters_drawer = !parameters_active;
+                            if !parameters_active {
+                                self.piano_roll_state.is_maximized = false;
+                            }
+                            self.persist_config();
+                        }
+
+                        let phonemes_active = self.piano_roll_state.show_phoneme_ruler;
+                        let response = rail_button(
+                            ui,
+                            "Aa",
+                            phonemes_active,
+                            lang.tr(
+                                "Régua de fonemas e oto.ini (Alt+O)",
+                                "Phoneme & oto.ini ruler (Alt+O)",
+                            ),
+                        );
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("panel_btn_phonemes"), response.rect)
+                        });
+                        if response.clicked() {
+                            self.piano_roll_state.show_phoneme_ruler = !phonemes_active;
+                            self.config.layout.show_phoneme_ruler = !phonemes_active;
+                            if !phonemes_active {
+                                self.piano_roll_state.is_maximized = false;
+                            }
+                            self.persist_config();
+                        }
+
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                            ui.add_space(6.0);
+                            if rail_button(ui, "⚙", false, lang.tr("Preferências", "Preferences"))
+                                .clicked()
+                            {
+                                self.preferences_window_open = true;
+                            }
+                        });
+                    });
+                });
+        }
+
         if self.piano_roll_state.show_inspector && !self.piano_roll_state.is_maximized {
             let is_modular = self.config.layout.modular_workspace;
             let inspector_title = self.config.language.tr("Inspetor", "Inspector");
@@ -283,24 +613,28 @@ impl KamafeuStudioApp {
             let mut inspector_resized_width = None;
 
             let mut draw_inspector = |ui: &mut egui::Ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(
-                            self.config.layout.right_dock_tab == 0,
-                            self.config.language.tr("Inspetor", "Inspector"),
-                        )
-                        .clicked()
-                    {
-                        self.config.layout.right_dock_tab = 0;
-                    }
-                    if ui
-                        .selectable_label(self.config.layout.right_dock_tab == 1, "FX")
-                        .clicked()
-                    {
-                        self.config.layout.right_dock_tab = 1;
-                    }
-                });
-                ui.separator();
+                // In the docked layout the navigation rail switches pages;
+                // floating (modular) windows have no rail, so keep tabs there.
+                if is_modular {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                self.config.layout.right_dock_tab == 0,
+                                self.config.language.tr("Inspetor", "Inspector"),
+                            )
+                            .clicked()
+                        {
+                            self.config.layout.right_dock_tab = 0;
+                        }
+                        if ui
+                            .selectable_label(self.config.layout.right_dock_tab == 1, "FX")
+                            .clicked()
+                        {
+                            self.config.layout.right_dock_tab = 1;
+                        }
+                    });
+                    ui.separator();
+                }
                 if self.config.layout.right_dock_tab == 0 {
                     self.draw_inspector_inner(ui);
                 } else {
@@ -401,7 +735,15 @@ impl KamafeuStudioApp {
                 .tr("Arranjo e faixas", "Arrangement & Tracks");
             let bg_panel = self.config.theme.bg_panel_c32();
             let border_stroke = self.config.theme.active_border_stroke();
-            let arrangement_default_width = self.config.layout.left_dock_width;
+            let track_rows = self.project.tracks.len().max(1) as f32;
+            let natural_arrangement_height = (75.0 + 68.0 * track_rows).clamp(150.0, 420.0);
+            let saved_arrangement_height = self.config.layout.arrangement_height;
+            let arrangement_default_height = if (150.0..=450.0).contains(&saved_arrangement_height)
+            {
+                saved_arrangement_height
+            } else {
+                natural_arrangement_height
+            };
 
             let mut draw_arrangement = |ui: &mut egui::Ui| {
                 self.draw_arrangement_inner(ui);
@@ -415,16 +757,15 @@ impl KamafeuStudioApp {
                     .frame(Frame::none().fill(bg_panel).stroke(border_stroke))
                     .show(ctx, &mut draw_arrangement);
             } else {
-                let response = SidePanel::left("arrangement_multitrack_panel")
+                let response = TopBottomPanel::top("synthv_arrangement_panel")
                     .resizable(true)
-                    .default_width(arrangement_default_width)
-                    .min_width(280.0)
-                    .max_width(600.0)
+                    .default_height(arrangement_default_height)
+                    .height_range(150.0..=450.0)
                     .frame(Frame::none().fill(bg_panel).stroke(border_stroke))
                     .show(ctx, &mut draw_arrangement);
                 drop(draw_arrangement);
                 if response.response.drag_stopped() {
-                    self.config.layout.left_dock_width = response.response.rect.width();
+                    self.config.layout.arrangement_height = response.response.rect.height();
                     self.persist_config();
                 }
             }
@@ -480,19 +821,28 @@ impl KamafeuStudioApp {
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
+                                        let mixer_tracks_before = self.project.tracks.clone();
                                         let mut mix_changed = false;
-                                        for (index, track) in self.project.tracks.iter_mut().enumerate()
+                                        let mut select_track_clicked = None;
+                                        for (index, track) in
+                                            self.project.tracks.iter_mut().enumerate()
                                         {
                                             let is_active_track = self.active_track_index == index;
                                             let strip_bg = if is_active_track {
-                                                self.config.theme.c32_alpha(self.config.theme.accent_color, 0.12)
+                                                self.config
+                                                    .theme
+                                                    .c32_alpha(self.config.theme.accent_color, 0.12)
                                             } else {
-                                                self.config.theme.c32_alpha(self.config.theme.bg_panel, 0.75)
+                                                self.config
+                                                    .theme
+                                                    .c32_alpha(self.config.theme.bg_panel, 0.75)
                                             };
                                             let border_color = if is_active_track {
                                                 self.config.theme.accent_c32()
                                             } else {
-                                                self.config.theme.c32_alpha(self.config.theme.grid_line_sub, 0.4)
+                                                self.config
+                                                    .theme
+                                                    .c32_alpha(self.config.theme.grid_line_sub, 0.4)
                                             };
 
                                             egui::Frame::none()
@@ -505,19 +855,34 @@ impl KamafeuStudioApp {
                                                     ui.vertical_centered(|ui| {
                                                         // Track Title / Number
                                                         let track_num = format!("#{}", index + 1);
-                                                        ui.horizontal(|ui| {
+                                                        let header_resp = ui.horizontal(|ui| {
                                                             ui.label(
                                                                 egui::RichText::new(track_num)
                                                                     .size(9.0)
-                                                                    .color(self.config.theme.text_muted_c32()),
+                                                                    .color(
+                                                                        self.config
+                                                                            .theme
+                                                                            .text_muted_c32(),
+                                                                    ),
                                                             );
                                                             ui.label(
                                                                 egui::RichText::new(&track.name)
                                                                     .strong()
                                                                     .size(11.0)
-                                                                    .color(self.config.theme.text_primary_c32()),
+                                                                    .color(
+                                                                        self.config
+                                                                            .theme
+                                                                            .text_primary_c32(),
+                                                                    ),
                                                             );
                                                         });
+                                                        if header_resp
+                                                            .response
+                                                            .interact(egui::Sense::click())
+                                                            .clicked()
+                                                        {
+                                                            select_track_clicked = Some(index);
+                                                        }
 
                                                         ui.add_space(2.0);
 
@@ -526,13 +891,22 @@ impl KamafeuStudioApp {
                                                             let m_bg = if track.mute {
                                                                 self.config.theme.danger_c32()
                                                             } else {
-                                                                self.config.theme.c32_alpha(self.config.theme.bg_canvas, 0.6)
+                                                                self.config.theme.c32_alpha(
+                                                                    self.config.theme.bg_canvas,
+                                                                    0.6,
+                                                                )
                                                             };
                                                             let m_btn = egui::Button::new(
                                                                 egui::RichText::new("M")
                                                                     .strong()
                                                                     .size(10.0)
-                                                                    .color(if track.mute { egui::Color32::WHITE } else { self.config.theme.text_muted_c32() }),
+                                                                    .color(if track.mute {
+                                                                        egui::Color32::WHITE
+                                                                    } else {
+                                                                        self.config
+                                                                            .theme
+                                                                            .text_muted_c32()
+                                                                    }),
                                                             )
                                                             .min_size(egui::Vec2::new(22.0, 18.0))
                                                             .fill(m_bg)
@@ -545,13 +919,22 @@ impl KamafeuStudioApp {
                                                             let s_bg = if track.solo {
                                                                 self.config.theme.warning_c32()
                                                             } else {
-                                                                self.config.theme.c32_alpha(self.config.theme.bg_canvas, 0.6)
+                                                                self.config.theme.c32_alpha(
+                                                                    self.config.theme.bg_canvas,
+                                                                    0.6,
+                                                                )
                                                             };
                                                             let s_btn = egui::Button::new(
                                                                 egui::RichText::new("S")
                                                                     .strong()
                                                                     .size(10.0)
-                                                                    .color(if track.solo { egui::Color32::BLACK } else { self.config.theme.text_muted_c32() }),
+                                                                    .color(if track.solo {
+                                                                        egui::Color32::BLACK
+                                                                    } else {
+                                                                        self.config
+                                                                            .theme
+                                                                            .text_muted_c32()
+                                                                    }),
                                                             )
                                                             .min_size(egui::Vec2::new(22.0, 18.0))
                                                             .fill(s_bg)
@@ -564,13 +947,18 @@ impl KamafeuStudioApp {
                                                             let fx_btn = egui::Button::new(
                                                                 egui::RichText::new("FX")
                                                                     .size(9.0)
-                                                                    .color(self.config.theme.accent_c32()),
+                                                                    .color(
+                                                                        self.config
+                                                                            .theme
+                                                                            .accent_c32(),
+                                                                    ),
                                                             )
                                                             .min_size(egui::Vec2::new(26.0, 18.0))
                                                             .rounding(egui::Rounding::same(3.0));
                                                             if ui.add(fx_btn).clicked() {
                                                                 self.active_track_index = index;
-                                                                self.config.layout.right_dock_tab = 1;
+                                                                self.config.layout.right_dock_tab =
+                                                                    1;
                                                             }
                                                         });
 
@@ -580,9 +968,12 @@ impl KamafeuStudioApp {
                                                         mix_changed |= ui
                                                             .add_sized(
                                                                 [106.0, 16.0],
-                                                                egui::Slider::new(&mut track.pan, -1.0..=1.0)
-                                                                    .show_value(false)
-                                                                    .prefix("Pan: "),
+                                                                egui::Slider::new(
+                                                                    &mut track.pan,
+                                                                    -1.0..=1.0,
+                                                                )
+                                                                .show_value(false)
+                                                                .prefix("Pan: "),
                                                             )
                                                             .changed();
 
@@ -592,39 +983,92 @@ impl KamafeuStudioApp {
                                                         mix_changed |= ui
                                                             .add_sized(
                                                                 [106.0, 18.0],
-                                                                egui::Slider::new(&mut track.volume_db, -60.0..=12.0)
-                                                                    .suffix(" dB"),
+                                                                egui::Slider::new(
+                                                                    &mut track.volume_db,
+                                                                    -60.0..=12.0,
+                                                                )
+                                                                .suffix(" dB"),
                                                             )
                                                             .changed();
 
                                                         ui.add_space(2.0);
 
                                                         // Track VU Meter
-                                                        let track_meter = self.piano_roll_state.arrangement_track_meters.get(index);
-                                                        let level = track_meter.map(|m| m.level).unwrap_or(0.0);
-                                                        let peak = track_meter.map(|m| m.peak).unwrap_or(0.0);
-                                                        let (meter_rect, _) = ui.allocate_exact_size(egui::Vec2::new(106.0, 6.0), egui::Sense::hover());
+                                                        let track_meter = self
+                                                            .piano_roll_state
+                                                            .arrangement_track_meters
+                                                            .get(index);
+                                                        let level = track_meter
+                                                            .map(|m| m.level)
+                                                            .unwrap_or(0.0);
+                                                        let peak = track_meter
+                                                            .map(|m| m.peak)
+                                                            .unwrap_or(0.0);
+                                                        let (meter_rect, _) = ui
+                                                            .allocate_exact_size(
+                                                                egui::Vec2::new(106.0, 6.0),
+                                                                egui::Sense::hover(),
+                                                            );
                                                         let painter = ui.painter_at(meter_rect);
-                                                        let palette = crate::gui::visual_fx::MeterPalette {
-                                                            low: self.config.theme.meter_c32(),
-                                                            mid: self.config.theme.warning_c32(),
-                                                            high: self.config.theme.danger_c32(),
-                                                            off: self.config.theme.c32_alpha(self.config.theme.grid_line_sub, 0.22),
-                                                        };
-                                                        crate::gui::visual_fx::paint_led_meter(&painter, meter_rect, level, peak, &palette);
+                                                        let palette =
+                                                            crate::gui::visual_fx::MeterPalette {
+                                                                low: self.config.theme.meter_c32(),
+                                                                mid: self
+                                                                    .config
+                                                                    .theme
+                                                                    .warning_c32(),
+                                                                high: self
+                                                                    .config
+                                                                    .theme
+                                                                    .danger_c32(),
+                                                                off: self.config.theme.c32_alpha(
+                                                                    self.config.theme.grid_line_sub,
+                                                                    0.22,
+                                                                ),
+                                                            };
+                                                        crate::gui::visual_fx::paint_led_meter(
+                                                            &painter, meter_rect, level, peak,
+                                                            &palette,
+                                                        );
                                                     });
                                                 });
                                         }
 
+                                        if let Some(idx) = select_track_clicked {
+                                            self.active_track_index = idx;
+                                            self.sync_active_track_voicebank();
+                                        }
+
                                         if mix_changed {
+                                            let mut before = self.project.clone();
+                                            before.tracks = mixer_tracks_before;
+                                            if ui.input(|i| {
+                                                i.pointer.primary_down()
+                                                    || i.pointer.secondary_down()
+                                            }) {
+                                                self.pending_edit_snapshot.get_or_insert(before);
+                                            } else {
+                                                self.undo_manager.push_state(
+                                                    self.pending_edit_snapshot
+                                                        .take()
+                                                        .unwrap_or(before),
+                                                );
+                                            }
                                             self.is_dirty = true;
                                             self.fx_preview_refresh_pending = true;
                                         }
 
                                         // Master Channel Strip
                                         egui::Frame::none()
-                                            .fill(self.config.theme.c32_alpha(self.config.theme.bg_header, 0.85))
-                                            .stroke(egui::Stroke::new(1.5_f32, self.config.theme.accent_c32()))
+                                            .fill(
+                                                self.config
+                                                    .theme
+                                                    .c32_alpha(self.config.theme.bg_header, 0.85),
+                                            )
+                                            .stroke(egui::Stroke::new(
+                                                1.5_f32,
+                                                self.config.theme.accent_c32(),
+                                            ))
                                             .rounding(egui::Rounding::same(6.0))
                                             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                                             .show(ui, |ui| {
@@ -640,13 +1084,22 @@ impl KamafeuStudioApp {
                                                     ui.add_space(2.0);
 
                                                     // Live Scope preview in master mixer channel
-                                                    let (scope_rect, _) = ui.allocate_exact_size(egui::Vec2::new(120.0, 24.0), egui::Sense::hover());
+                                                    let (scope_rect, _) = ui.allocate_exact_size(
+                                                        egui::Vec2::new(120.0, 24.0),
+                                                        egui::Sense::hover(),
+                                                    );
                                                     let painter = ui.painter_at(scope_rect);
                                                     crate::gui::visual_fx::paint_vertical_gradient(
                                                         &painter,
                                                         scope_rect,
-                                                        self.config.theme.c32_alpha(self.config.theme.bg_canvas, 0.95),
-                                                        self.config.theme.c32_alpha(self.config.theme.bg_header, 0.95),
+                                                        self.config.theme.c32_alpha(
+                                                            self.config.theme.bg_canvas,
+                                                            0.95,
+                                                        ),
+                                                        self.config.theme.c32_alpha(
+                                                            self.config.theme.bg_header,
+                                                            0.95,
+                                                        ),
                                                     );
                                                     crate::gui::visual_fx::paint_scope(
                                                         &painter,
@@ -658,32 +1111,63 @@ impl KamafeuStudioApp {
                                                     painter.rect_stroke(
                                                         scope_rect,
                                                         self.config.theme.ui_rounding(),
-                                                        egui::Stroke::new(1.0_f32, self.config.theme.c32_alpha(self.config.theme.grid_line_sub, 0.6)),
+                                                        egui::Stroke::new(
+                                                            1.0_f32,
+                                                            self.config.theme.c32_alpha(
+                                                                self.config.theme.grid_line_sub,
+                                                                0.6,
+                                                            ),
+                                                        ),
                                                     );
 
                                                     ui.add_space(4.0);
 
                                                     ui.add_sized(
                                                         [120.0, 18.0],
-                                                        egui::Slider::new(&mut self.transport_state.master_volume, 0.0..=2.0)
-                                                            .prefix("Vol: "),
+                                                        egui::Slider::new(
+                                                            &mut self.transport_state.master_volume,
+                                                            0.0..=2.0,
+                                                        )
+                                                        .prefix("Vol: "),
                                                     );
 
                                                     ui.add_space(2.0);
 
                                                     // Master Stereo LED Meter
-                                                    let (meter_rect_l, _) = ui.allocate_exact_size(egui::Vec2::new(120.0, 4.0), egui::Sense::hover());
+                                                    let (meter_rect_l, _) = ui.allocate_exact_size(
+                                                        egui::Vec2::new(120.0, 4.0),
+                                                        egui::Sense::hover(),
+                                                    );
                                                     let painter_l = ui.painter_at(meter_rect_l);
-                                                    let (meter_rect_r, _) = ui.allocate_exact_size(egui::Vec2::new(120.0, 4.0), egui::Sense::hover());
+                                                    let (meter_rect_r, _) = ui.allocate_exact_size(
+                                                        egui::Vec2::new(120.0, 4.0),
+                                                        egui::Sense::hover(),
+                                                    );
                                                     let painter_r = ui.painter_at(meter_rect_r);
-                                                    let palette = crate::gui::visual_fx::MeterPalette {
-                                                        low: self.config.theme.meter_c32(),
-                                                        mid: self.config.theme.warning_c32(),
-                                                        high: self.config.theme.danger_c32(),
-                                                        off: self.config.theme.c32_alpha(self.config.theme.grid_line_sub, 0.22),
-                                                    };
-                                                    crate::gui::visual_fx::paint_led_meter(&painter_l, meter_rect_l, self.transport_state.vu_level_l, self.transport_state.vu_peak_l, &palette);
-                                                    crate::gui::visual_fx::paint_led_meter(&painter_r, meter_rect_r, self.transport_state.vu_level_r, self.transport_state.vu_peak_r, &palette);
+                                                    let palette =
+                                                        crate::gui::visual_fx::MeterPalette {
+                                                            low: self.config.theme.meter_c32(),
+                                                            mid: self.config.theme.warning_c32(),
+                                                            high: self.config.theme.danger_c32(),
+                                                            off: self.config.theme.c32_alpha(
+                                                                self.config.theme.grid_line_sub,
+                                                                0.22,
+                                                            ),
+                                                        };
+                                                    crate::gui::visual_fx::paint_led_meter(
+                                                        &painter_l,
+                                                        meter_rect_l,
+                                                        self.transport_state.vu_level_l,
+                                                        self.transport_state.vu_peak_l,
+                                                        &palette,
+                                                    );
+                                                    crate::gui::visual_fx::paint_led_meter(
+                                                        &painter_r,
+                                                        meter_rect_r,
+                                                        self.transport_state.vu_level_r,
+                                                        self.transport_state.vu_peak_r,
+                                                        &palette,
+                                                    );
                                                 });
                                             });
                                     });
@@ -708,28 +1192,40 @@ impl KamafeuStudioApp {
     }
 
     pub(crate) fn draw_inspector_inner(&mut self, ui: &mut egui::Ui) {
+        let inspector_tracks_before = self.project.tracks.clone();
+        let inspector_master_before = self.project.master_fx.clone();
         let mut color_changed = false;
-        if let Some(vb) = self.voicebank.as_mut() {
-            let colors: Vec<String> = vb.prefix_map.colors().map(str::to_string).collect();
-            if colors.len() > 1 {
-                let mut selected = vb.prefix_map.selected_color().to_string();
-                ui.label(self.config.language.tr("Timbre padrão", "Default timbre"));
-                egui::ComboBox::from_id_salt("voicecolor_selector")
-                    .selected_text(if selected.is_empty() {
-                        self.config.language.tr("Neutro", "Neutral")
-                    } else {
-                        &selected
-                    })
-                    .show_ui(ui, |ui| {
-                        for color in colors {
-                            let label = if color.is_empty() { "Default" } else { &color };
-                            color_changed |= ui
-                                .selectable_value(&mut selected, color.clone(), label)
-                                .changed();
-                        }
+        if self.right_sidebar_tab == crate::gui::types::RightSidebarTab::SingerTrack {
+            if let Some(vb) = self.voicebank.as_mut() {
+                let colors: Vec<String> = vb.prefix_map.colors().map(str::to_string).collect();
+                if colors.len() > 1 {
+                    let mut selected = vb.prefix_map.selected_color().to_string();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                self.config.language.tr("Timbre padrão:", "Default timbre:"),
+                            )
+                            .size(9.5)
+                            .color(self.config.theme.text_muted_c32()),
+                        );
+                        egui::ComboBox::from_id_salt("voicecolor_selector")
+                            .selected_text(if selected.is_empty() {
+                                self.config.language.tr("Neutro", "Neutral")
+                            } else {
+                                &selected
+                            })
+                            .show_ui(ui, |ui| {
+                                for color in colors {
+                                    let label = if color.is_empty() { "Default" } else { &color };
+                                    color_changed |= ui
+                                        .selectable_value(&mut selected, color.clone(), label)
+                                        .changed();
+                                }
+                            });
                     });
-                if color_changed {
-                    vb.prefix_map.select_color(&selected);
+                    if color_changed {
+                        vb.prefix_map.select_color(&selected);
+                    }
                 }
             }
         }
@@ -745,6 +1241,7 @@ impl KamafeuStudioApp {
                 .copied()
                 .min()
         });
+        self.sync_active_track_voicebank();
         let active_track = self.active_track_index;
         if self.project.parts.is_empty() {
             self.project
@@ -760,21 +1257,61 @@ impl KamafeuStudioApp {
 
         let mut preview_alias: Option<String> = None;
         let mut insert_alias: Option<String> = None;
-        let mut palette_edit_alias: Option<String> = None;
-        let mut selected_ruler_alias_to_edit: Option<(String, String)> = None;
-        let selected_ruler_alias = self.piano_roll_state.selected_copaiba_alias.clone();
-        let active_native_singer = self.project.tracks.get(self.active_track_index)
-            .and_then(|track| track.native_voicebank.as_ref()
-                .and_then(|reference| reference.source_path_hint.clone())
-                .or_else(|| track.voicebank_path.clone()))
-            .and_then(|path| {
-                let p = std::path::PathBuf::from(&path);
-                self.singers_list
-                    .iter()
-                    .find(|singer| singer.path == p || std::fs::canonicalize(&singer.path).ok() == std::fs::canonicalize(&p).ok())
-                    .cloned()
-                    .or_else(|| crate::oto::SingerScanner::inspect_singer_directory(&p))
-            });
+        let selected_ruler_alias: Option<(String, String)> = None;
+        let active_native_singer =
+            self.project
+                .tracks
+                .get(self.active_track_index)
+                .and_then(|track| {
+                    let opt_path = track
+                        .native_voicebank
+                        .as_ref()
+                        .and_then(|reference| reference.source_path_hint.clone())
+                        .or_else(|| track.voicebank_path.clone())
+                        .or_else(|| {
+                            self.find_singer_path_by_name(&track.singer)
+                                .map(|p| p.display().to_string())
+                        });
+
+                    if let Some(ref path_str) = opt_path {
+                        let p = std::path::PathBuf::from(path_str);
+                        if let Some(s) = self
+                            .singers_list
+                            .iter()
+                            .find(|singer| {
+                                singer.path == p
+                                    || std::fs::canonicalize(&singer.path).ok()
+                                        == std::fs::canonicalize(&p).ok()
+                            })
+                            .cloned()
+                        {
+                            return Some(s);
+                        }
+                        if let Some(s) = crate::oto::SingerScanner::inspect_singer_directory(&p) {
+                            return Some(s);
+                        }
+                    }
+                    if !track.singer.is_empty() {
+                        if let Some(s) = self
+                            .singers_list
+                            .iter()
+                            .find(|s| {
+                                s.name == track.singer || s.name.eq_ignore_ascii_case(&track.singer)
+                            })
+                            .cloned()
+                        {
+                            return Some(s);
+                        }
+                    }
+                    None
+                });
+        let active_track_info = self.project.tracks.get(self.active_track_index).map(|t| {
+            (
+                self.active_track_index,
+                t.name.as_str(),
+                t.color_rgb.unwrap_or([120, 160, 220]),
+            )
+        });
         let pointer_down = ui.input(|i| i.pointer.primary_down() || i.pointer.secondary_down());
         let mut notes_to_watch = selected_indices.clone();
         if let Some(index) = selected_idx {
@@ -819,6 +1356,7 @@ impl KamafeuStudioApp {
             self.config.language,
             self.voicebank.as_ref(),
             active_native_singer.as_ref(),
+            active_track_info,
             &self.config.recent_voicebanks,
             &self.singers_list,
             &mut self.singer_search_query,
@@ -865,8 +1403,8 @@ impl KamafeuStudioApp {
             &mut || open_singers_gallery = true,
             &mut |alias| preview_alias = Some(alias.to_string()),
             &mut |alias| insert_alias = Some(alias.to_string()),
-            &mut |alias| palette_edit_alias = Some(alias.to_string()),
-            &mut || selected_ruler_alias_to_edit = selected_ruler_alias.clone(),
+            &mut |_| {},
+            &mut || {},
         );
 
         if let Some(path) = singer_to_load {
@@ -879,7 +1417,8 @@ impl KamafeuStudioApp {
             if let Some(path) = track.voicebank_path.as_deref() {
                 let root = std::path::Path::new(path);
                 if root.join("character.yaml").is_file()
-                    && (root.join("dsconfig.yaml").is_file() || root.join("configs/dsconfig.yaml").is_file())
+                    && (root.join("dsconfig.yaml").is_file()
+                        || root.join("configs/dsconfig.yaml").is_file())
                 {
                     if let Ok(bank) = crate::voicebank::diffsinger::DiffSingerBank::inspect(root) {
                         if track.diffsinger_phonemizer.is_none() {
@@ -887,7 +1426,9 @@ impl KamafeuStudioApp {
                                 track.diffsinger_language = Some("pt".into());
                                 track.diffsinger_phonemizer = Some(crate::voicebank::diffsinger::DiffSingerPhonemizer::BrapaPhonetic);
                             } else {
-                                track.diffsinger_phonemizer = Some(crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic);
+                                track.diffsinger_phonemizer = Some(
+                                    crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic,
+                                );
                             }
                             self.piano_roll_state.show_phoneme_ruler = true;
                             self.config.layout.show_phoneme_ruler = true;
@@ -968,9 +1509,13 @@ impl KamafeuStudioApp {
         // when it changes so the next frame cannot keep showing aliases from
         // the previous family.
         if self.vocal_mode_params.phonemizer_mode != phonemizer_before_panel {
+            if let Some(track) = self.project.tracks.get_mut(self.active_track_index) {
+                track.phonemizer = Some(self.vocal_mode_params.phonemizer_mode);
+            }
             self.piano_roll_state.phoneme_cache_hash = 0;
             self.piano_roll_state.phoneme_cache.clear();
             self.piano_roll_state.note_phonemes_cache.clear();
+            self.is_dirty = true;
         }
 
         let watched_notes_changed = watched_note_snapshots.iter().any(|(index, before)| {
@@ -980,9 +1525,13 @@ impl KamafeuStudioApp {
                 .and_then(|part| part.notes.get(*index))
                 != Some(before)
         });
-        if watched_notes_changed {
+        let inspector_settings_changed = inspector_tracks_before != self.project.tracks
+            || inspector_master_before != self.project.master_fx;
+        if watched_notes_changed || inspector_settings_changed {
             let snapshot = self.pending_edit_snapshot.take().unwrap_or_else(|| {
                 let mut snapshot = self.project.clone();
+                snapshot.tracks = inspector_tracks_before;
+                snapshot.master_fx = inspector_master_before;
                 if let Some(part) = snapshot.parts.get_mut(part_idx) {
                     for (index, before) in &watched_note_snapshots {
                         if let Some(note) = part.notes.get_mut(*index) {
@@ -992,7 +1541,7 @@ impl KamafeuStudioApp {
                 }
                 snapshot
             });
-            if pointer_down {
+            if pointer_down || crate::gui::history::text_edit_has_focus(ui.ctx()) {
                 self.pending_edit_snapshot = Some(snapshot);
             } else if self.project != snapshot {
                 self.undo_manager.push_state(snapshot);
@@ -1000,7 +1549,11 @@ impl KamafeuStudioApp {
                 self.piano_roll_state.note_phonemes_cache.clear();
             }
             self.is_dirty = true;
-        } else if !pointer_down {
+        } else if !pointer_down
+            && !crate::gui::history::text_edit_has_focus(ui.ctx())
+            && !self.fx_rack_dialog_state.pointer_down
+            && !self.fx_rack_dialog_state.text_input_active
+        {
             if let Some(snapshot) = self.pending_edit_snapshot.take() {
                 if self.project != snapshot {
                     self.undo_manager.push_state(snapshot);
@@ -1052,6 +1605,29 @@ impl KamafeuStudioApp {
         // settings actually changed, otherwise each frame forces a config
         // serialization, file sync, and atomic rename on the UI thread.
         if inspector_persist_state_after != inspector_persist_state_before {
+            let wavtool_changed = inspector_persist_state_after.4
+                != inspector_persist_state_before.4
+                || inspector_persist_state_after.6 != inspector_persist_state_before.6;
+            if inspector_persist_state_after.3 != inspector_persist_state_before.3
+                || inspector_persist_state_after.5 != inspector_persist_state_before.5
+                || wavtool_changed
+            {
+                // Engine selection or path changed: cancel active background
+                // synthesis so the refreshed waveform uses the new driver.
+                if let Some(cancel) = self.preview_waveform_cancel.take() {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.preview_waveform_rx = None;
+                self.preview_waveform_pending = None;
+                self.preview_waveform_cache_hash = 0;
+                self.piano_roll_state.waveform_rendering = false;
+            }
+            if wavtool_changed {
+                self.transport_state.status_message = format!(
+                    "Wavtool ativo: {}. A seleção vale para a próxima reprodução ou exportação.",
+                    self.selected_wavtool
+                );
+            }
             self.persist_config();
         }
 
@@ -1128,14 +1704,6 @@ impl KamafeuStudioApp {
                 notes_mut.push(new_note);
             }
         }
-
-        #[cfg(not(target_os = "android"))]
-        let edit_alias = selected_ruler_alias_to_edit
-            .or_else(|| palette_edit_alias.map(|alias| (alias, "C4".to_string())));
-        #[cfg(not(target_os = "android"))]
-        if let Some((alias, pitch)) = edit_alias {
-            self.open_copaiba_for_alias(&alias, &pitch);
-        }
     }
 
     pub(crate) fn draw_arrangement_inner(&mut self, ui: &mut egui::Ui) {
@@ -1149,20 +1717,18 @@ impl KamafeuStudioApp {
                 .or(input.pointer.interact_pos())
                 .is_some_and(|pos| ui.max_rect().contains(pos))
         });
-        let text_input_owns_keyboard = ui.ctx().wants_keyboard_input();
         let mut arrangement_snapshot_before = if self.pending_edit_snapshot.is_none()
             && ui.input(|i| {
                 (pointer_is_over_arrangement
                     && (i.pointer.primary_down()
                         || i.pointer.secondary_down()
                         || i.pointer.any_released()))
-                    || (!text_input_owns_keyboard
-                        && i.events.iter().any(|event| {
-                            matches!(
-                                event,
-                                egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
-                            )
-                        }))
+                    || (i.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                        )
+                    }))
             }) {
             Some(self.project.clone())
         } else {
@@ -1175,18 +1741,49 @@ impl KamafeuStudioApp {
         let mut master_fx = self.project.master_fx.clone().unwrap_or_default();
         let original_master_fx = master_fx.clone();
 
-        let mut available_singers: Vec<String> = self
-            .config
-            .recent_voicebanks
-            .iter()
-            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
-            .collect();
+        let mut available_singers = self.singers_list.clone();
+        for p in &self.config.recent_voicebanks {
+            if !available_singers.iter().any(|s| &s.path == p) {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Voicebank")
+                    .to_string();
+                available_singers.push(crate::oto::SingerInfo {
+                    name,
+                    author: String::new(),
+                    web: None,
+                    path: p.clone(),
+                    image_path: None,
+                    voice_type: "UTAU".to_string(),
+                    selectable: true,
+                    is_native_kfv2: false,
+                    diagnostic: None,
+                });
+            }
+        }
         for t in &self.project.tracks {
-            if !t.singer.is_empty() && !available_singers.contains(&t.singer) {
-                available_singers.push(t.singer.clone());
+            if !t.singer.is_empty() && !available_singers.iter().any(|s| s.name == t.singer) {
+                let path = t
+                    .voicebank_path
+                    .as_ref()
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from(&t.singer));
+                available_singers.push(crate::oto::SingerInfo {
+                    name: t.singer.clone(),
+                    author: String::new(),
+                    web: None,
+                    path,
+                    image_path: None,
+                    voice_type: String::new(),
+                    selectable: true,
+                    is_native_kfv2: false,
+                    diagnostic: None,
+                });
             }
         }
 
+        let mut singer_to_activate = None;
         let arrangement_changed = draw_arrangement_view(
             ui,
             &self.config.theme,
@@ -1194,6 +1791,7 @@ impl KamafeuStudioApp {
             &mut self.project.parts,
             &mut self.project.wave_parts,
             &mut self.active_track_index,
+            &mut self.piano_roll_state.active_part_index,
             &mut self.piano_roll_state.playhead_ms,
             &mut self.piano_roll_state.arrangement_zoom,
             self.transport_state.bpm,
@@ -1207,14 +1805,26 @@ impl KamafeuStudioApp {
             self.config.language,
             &mut master_fx,
             &available_singers,
+            &mut singer_to_activate,
         );
         if master_fx != original_master_fx {
             self.project.master_fx = Some(master_fx);
         }
 
+        if let Some((track_idx, singer_name, opt_path)) = singer_to_activate {
+            self.active_track_index = track_idx;
+            let path = opt_path.or_else(|| self.find_singer_path_by_name(&singer_name));
+            if let Some(p) = path {
+                self.activate_singer_path(&p);
+            } else if let Some(track) = self.project.tracks.get_mut(track_idx) {
+                track.singer = singer_name;
+            }
+            self.sync_active_track_voicebank();
+        }
+
         if arrangement_changed {
             let pointer_down = ui.input(|i| i.pointer.primary_down() || i.pointer.secondary_down());
-            if pointer_down {
+            if pointer_down || crate::gui::history::text_edit_has_focus(ui.ctx()) {
                 if self.pending_edit_snapshot.is_none() {
                     if let Some(snapshot) = arrangement_snapshot_before.as_ref() {
                         self.pending_edit_snapshot = Some(snapshot.clone());

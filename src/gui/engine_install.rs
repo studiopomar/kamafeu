@@ -22,7 +22,8 @@ fn selected_profile(label: &str) -> Option<KnownResampler> {
 
 fn download_url(profile: KnownResampler) -> &'static str {
     match profile {
-        KnownResampler::Catalina => "https://github.com/studiopomar/kamafeu/releases",
+        KnownResampler::Catalina => "https://github.com/studiopomar/kamafeu-catalina/releases",
+        KnownResampler::TainahNeural => "https://github.com/studiopomar/tainah-neural/releases",
         KnownResampler::MacRes => "https://github.com/titinko/macres/releases",
         KnownResampler::Organum => "https://github.com/KakouLabs/Organum/releases",
         KnownResampler::StraycatRs => "https://github.com/UtaUtaUtau/straycat-rs/releases",
@@ -38,7 +39,7 @@ fn download_url(profile: KnownResampler) -> &'static str {
 fn is_hifigan_engine(profile: KnownResampler) -> bool {
     matches!(
         profile,
-        KnownResampler::Catalina | KnownResampler::HifisamplerRs
+        KnownResampler::Catalina | KnownResampler::TainahNeural | KnownResampler::HifisamplerRs
     )
 }
 
@@ -112,9 +113,9 @@ pub(super) fn draw(
             );
         } else if profile == KnownResampler::Catalina {
             ui.label(
-                RichText::new("✓ Resampler Catalina pronto (Motor neural integrado e executável CLI disponíveis)")
+                RichText::new("Resampler Catalina externo ausente; instale-o pelo Gerenciador de Pacotes.")
                     .size(9.5)
-                    .color(Color32::from_rgb(105, 205, 150)),
+                    .color(ui.visuals().warn_fg_color),
             );
         } else {
             ui.label(

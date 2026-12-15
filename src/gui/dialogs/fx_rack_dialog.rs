@@ -7,6 +7,10 @@ impl KamafeuStudioApp {
             let lang = self.config.language;
             let theme = self.config.theme.clone();
             let mut state = self.fx_rack_dialog_state;
+            let was_dragging = state.pointer_down || state.text_input_active;
+            state.history_action = None;
+            let tracks_before = self.project.tracks.clone();
+            let master_before = self.project.master_fx.clone();
             let mut fx_config = self.project.master_fx.clone().unwrap_or_default();
             let mut changed = false;
             crate::gui::fx_rack_dialog::draw_fx_rack_dialog(
@@ -18,18 +22,34 @@ impl KamafeuStudioApp {
                 &mut self.project.tracks,
                 &mut changed,
             );
+            if !state.is_open {
+                state.pointer_down = false;
+                state.text_input_active = false;
+            }
             self.fx_rack_dialog_state = state;
             if changed && state.target_track.is_none() {
-                let snapshot = self.project.clone();
-                if ctx.input(|i| i.pointer.primary_down()) {
-                    if self.pending_edit_snapshot.is_none() {
-                        self.pending_edit_snapshot = Some(snapshot);
-                    }
-                } else {
-                    self.undo_manager
-                        .push_state(self.pending_edit_snapshot.take().unwrap_or(snapshot));
-                }
                 self.project.master_fx = Some(fx_config);
+            }
+            if changed {
+                // Track FX are edited inside the native viewport. Rebuild the
+                // before state from the tracks captured before drawing it.
+                let mut snapshot = self.project.clone();
+                snapshot.tracks = tracks_before;
+                snapshot.master_fx = master_before;
+                if snapshot != self.project {
+                    if state.pointer_down || state.text_input_active {
+                        self.pending_edit_snapshot.get_or_insert(snapshot);
+                    } else {
+                        let before = self.pending_edit_snapshot.take().unwrap_or(snapshot);
+                        self.undo_manager.push_state(before);
+                    }
+                }
+            } else if was_dragging && !state.pointer_down && !state.text_input_active {
+                if let Some(before) = self.pending_edit_snapshot.take() {
+                    if before != self.project {
+                        self.undo_manager.push_state(before);
+                    }
+                }
             }
             if changed {
                 self.is_dirty = true;
@@ -47,6 +67,9 @@ impl KamafeuStudioApp {
                         )
                         .to_string();
                 }
+            }
+            if let Some(action) = state.history_action {
+                self.apply_project_history(ctx, action);
             }
         }
     }

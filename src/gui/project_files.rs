@@ -175,6 +175,68 @@ mod tests {
         assert_eq!(ApsFormat::load_file(&first).unwrap(), project);
         assert_eq!(ApsFormat::load_file(&second).unwrap(), project);
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn autosave_timer_and_crash_recovery_full_cycle() {
+        let directory = tempfile::tempdir().unwrap();
+        let project_file = directory.path().join("disco_session.aps");
+        let mut app = crate::gui::voicebank_actions::tests::test_app();
+        app.current_project_path = Some(project_file.clone());
+        app.project.name = "Disco Session".into();
+        app.project.parts[0]
+            .notes
+            .push(crate::project::model::UNote::new("la", "C4", 0.0, 480.0));
+        ApsFormat::save_file(&app.project, &project_file).unwrap();
+
+        // Clean project or recent autosave should not write a snapshot
+        app.config.workflow.auto_save_enabled = true;
+        app.config.workflow.auto_save_interval_sec = 30;
+        app.is_dirty = false;
+        app.last_autosave_at = web_time::Instant::now() - std::time::Duration::from_secs(120);
+        app.autosave_recovery_snapshot_if_due();
+        assert!(app.recovery_snapshot_paths().unwrap().is_empty());
+
+        // User edits project (becomes dirty), timer not yet elapsed -> no snapshot yet
+        app.project.parts[0].notes[0].lyric = "lu".into();
+        app.project
+            .markers
+            .push(crate::project::model::UProjectMarker::new("Chorus", 960.0));
+        app.is_dirty = true;
+        app.last_autosave_at = web_time::Instant::now();
+        app.autosave_recovery_snapshot_if_due();
+        assert!(app.recovery_snapshot_paths().unwrap().is_empty());
+
+        // Timer elapses -> autosave writes snapshot to .kamafeu_snapshots/
+        app.last_autosave_at = web_time::Instant::now() - std::time::Duration::from_secs(35);
+        app.autosave_recovery_snapshot_if_due();
+        let snapshots = app.recovery_snapshot_paths().unwrap();
+        assert_eq!(snapshots.len(), 1);
+
+        // Simulate unexpected termination and reopening the last saved file on disk
+        let mut reopened_app = crate::gui::voicebank_actions::tests::test_app();
+        reopened_app.open_project_from_path(&project_file);
+        assert_eq!(reopened_app.project.parts[0].notes[0].lyric, "la");
+        assert!(reopened_app.project.markers.is_empty());
+
+        // Discover crash recovery snapshot and restore selectively & completely
+        let discovered = reopened_app.recovery_snapshot_paths().unwrap();
+        assert_eq!(discovered.len(), 1);
+        let snapshot_proj = ApsFormat::load_file(&discovered[0]).unwrap();
+        let diff = crate::project::ProjectDiff::between(&reopened_app.project, &snapshot_proj);
+        assert_eq!(diff.changed_note_indices, vec![0]);
+        assert!(diff.markers_differ);
+
+        let restored = crate::project::restore_markers_and_sections(
+            &crate::project::restore_note_indices(&reopened_app.project, &snapshot_proj, &[0])
+                .unwrap(),
+            &snapshot_proj,
+        )
+        .unwrap();
+        assert_eq!(restored.parts[0].notes[0].lyric, "lu");
+        assert_eq!(restored.markers.len(), 1);
+        assert_eq!(restored.markers[0].name, "Chorus");
+    }
 }
 #[cfg(target_arch = "wasm32")]
 static WEB_FILE_QUEUE: std::sync::OnceLock<std::sync::Mutex<Vec<(String, Vec<u8>)>>> =
@@ -547,7 +609,8 @@ impl KamafeuStudioApp {
                 &self.config.singers_paths,
             ) {
                 let is_diffsinger = found_path.join("character.yaml").is_file()
-                    && (found_path.join("dsconfig.yaml").is_file() || found_path.join("configs/dsconfig.yaml").is_file());
+                    && (found_path.join("dsconfig.yaml").is_file()
+                        || found_path.join("configs/dsconfig.yaml").is_file());
                 if is_diffsinger {
                     crate::terminal_log::info(
                         "Import",

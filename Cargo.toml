@@ -1,8 +1,9 @@
 [package]
 name = "kamafeu"
-version = "3.1.6"
+version = "4.0.0"
+autobins = false
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.88"
 description = "Kamafeu Studio - OpenUTAU-style voice synthesizer and DAW in Rust with UTAU voicebank support"
 license = "MIT"
 default-run = "kamafeu"
@@ -10,6 +11,8 @@ default-run = "kamafeu"
 [features]
 default = ["desktop"]
 desktop = []
+catalina-cli = []
+copaiba = []
 
 # A raiz é package e workspace root: os wavtools nativos compartilham o
 # mesmo lockfile e target, e entram como dependências de path abaixo.
@@ -25,13 +28,28 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [[bin]]
-name = "copaiba"
-path = "src/bin/copaiba.rs"
+name = "catalina"
+path = "src/bin/catalina.rs"
+required-features = ["desktop", "catalina-cli"]
+
+[[bin]]
+name = "render-benchmark"
+path = "src/bin/render-benchmark.rs"
 required-features = ["desktop"]
 
 [[bin]]
-name = "catalina"
-path = "src/bin/catalina.rs"
+name = "tainah-ab"
+path = "src/bin/tainah-ab.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "tainah-voicebank-audit"
+path = "src/bin/tainah-voicebank-audit.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "kfv2-engine-spike"
+path = "src/bin/kfv2-engine-spike.rs"
 required-features = ["desktop"]
 
 [package.metadata.android]
@@ -69,24 +87,20 @@ priority = "optional"
 depends = "$auto"
 assets = [
   ["target/release/kamafeu", "usr/bin/kamafeu", "755"],
-  ["target/console-tui-build/bin/Release/kamafeu-tui", "usr/bin/kamafeu-tui", "755"],
-  ["target/release/copaiba", "usr/bin/copaiba", "755"],
   ["README.md", "usr/share/doc/kamafeu/README.md", "644"],
   ["LICENSE", "usr/share/doc/kamafeu/LICENSE", "644"],
-  ["NOTICE.md", "usr/share/doc/kamafeu/NOTICE.md", "644"],
+  ["docs/legal/NOTICE.md", "usr/share/doc/kamafeu/NOTICE.md", "644"],
   ["target/tainah-package/libtainah_motor.so.1", "usr/lib/kamafeu/libtainah_motor.so.1", "755"],
   ["target/tainah-package/licenca-da-base-LGPL-3.0.txt", "usr/share/doc/kamafeu/licenca-da-base-LGPL-3.0.txt", "644"],
 ]
 
 [package.metadata.generate-rpm]
-version = "3.1.6"
+version = "4.0.0"
 assets = [
   { source = "target/release/kamafeu", dest = "/usr/bin/kamafeu", mode = "755" },
-  { source = "target/console-tui-build/bin/Release/kamafeu-tui", dest = "/usr/bin/kamafeu-tui", mode = "755" },
-  { source = "target/release/copaiba", dest = "/usr/bin/copaiba", mode = "755" },
   { source = "README.md", dest = "/usr/share/doc/kamafeu/README.md", mode = "644" },
   { source = "LICENSE", dest = "/usr/share/licenses/kamafeu/LICENSE", mode = "644" },
-  { source = "NOTICE.md", dest = "/usr/share/licenses/kamafeu/NOTICE.md", mode = "644" },
+  { source = "docs/legal/NOTICE.md", dest = "/usr/share/licenses/kamafeu/NOTICE.md", mode = "644" },
   { source = "target/tainah-package/libtainah_motor.so.1", dest = "/usr/lib/kamafeu/libtainah_motor.so.1", mode = "755" },
   { source = "target/tainah-package/licenca-da-base-LGPL-3.0.txt", dest = "/usr/share/licenses/kamafeu/licenca-da-base-LGPL-3.0.txt", mode = "644" },
 ]
@@ -124,6 +138,13 @@ rodio = "0.19"
 ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
 wasmi = "0.31"
 ort = { version = "=2.0.0-rc.10", features = ["coreml"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+rmcp = { version = "=3.8.0", default-features = false, features = ["macros", "server", "transport-io"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
+rmcp = { version = "=3.8.0", default-features = false, features = ["client"] }
 
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 libloading = "0.8"

@@ -16,6 +16,7 @@ impl KamafeuStudioApp {
                     .with_inner_size([1000.0, 600.0])
                     .with_min_inner_size([700.0, 450.0]),
                 |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         crate::copaiba::gui::draw_copaiba_toolkit_ui(
                             &mut self.copaiba_app,

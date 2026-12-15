@@ -153,6 +153,14 @@ impl KamafeuStudioApp {
 
             ui.separator();
             ui.menu_button(lang.tr("Importar", "Import"), |ui| {
+                if ui
+                    .button(lang.tr("Como Faixas Adicionais...", "As Additional Tracks..."))
+                    .clicked()
+                {
+                    self.import_tracks_dialog();
+                    ui.close_menu();
+                }
+                ui.separator();
                 ui.label(lang.tr("Política de fonemas importados", "Imported phoneme policy"));
                 if ui
                     .button(lang.tr(

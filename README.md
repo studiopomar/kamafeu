@@ -18,16 +18,16 @@
 
 **Programador:** xiao | **Direção de arte:** mori-p | **Bug reporter e QA (Linux):** makki | **Testador e QA (Windows e Linux):** zoneryth | **Testador e QA (macOS):** xiao
 
-[Downloads](https://github.com/studiopomar/kamafeu/releases) | [Primeiros passos](#primeiros-passos) | [Compilação](#instruções-de-compilação) | [Histórico de alterações](CHANGELOG.md)
+[Downloads](https://github.com/studiopomar/kamafeu/releases) | [Primeiros passos](#primeiros-passos) | [Compilação](#instruções-de-compilação) | [Histórico de alterações](docs/project/CHANGELOG.md)
 
-> **Estado atual:** `3.0`, codinome **Calafate**. Esta é a série principal em estabilização, ainda distribuída como pré-release. O fluxo vocal essencial está em validação para Windows x64, macOS ARM64/Intel e Linux x86_64; builds verdes, por si só, não equivalem à aceitação funcional. Consulte a [barra para a primeira versão estável](docs/release-readiness.md). Copaíba, KAMUSE, KFV2 e outras ferramentas autorais recentes são experimentais. Android, WASM e arquiteturas secundárias não fazem parte da promessa inicial.
+> **Estado atual:** `4.0.0`, codinome **Disco**. Esta é a nova série principal em desenvolvimento; ainda não representa uma publicação ou release pronta. O fluxo vocal essencial continua sujeito à validação nas plataformas suportadas. Consulte a [barra para a primeira versão estável](docs/project/release-readiness.md). Copaíba, KAMUSE, KFV2 e outras ferramentas autorais recentes são experimentais.
 
-> **Codinome da série:** **Calafate**. O número `3.0` marca a nova linha de desenvolvimento; internamente, o pacote usa SemVer `3.0.0`.
+> **Codinome da série:** **Disco**. O pacote usa SemVer `4.0.0`.
 
 <details>
 <summary>Linha de lançamentos, suporte e codinomes</summary>
 
-As datas abaixo foram reconstruídas a partir do `CHANGELOG.md` e das tags
+As datas abaixo foram reconstruídas a partir de [`docs/project/CHANGELOG.md`](docs/project/CHANGELOG.md) e das tags
 existentes no repositório. Os fins de suporte indicam a transição para a linha
 seguinte; não representam uma política de suporte estendida para versões antigas.
 
@@ -38,7 +38,8 @@ seguinte; não representam uma política de suporte estendida para versões anti
 | `0.0.4-hotfix.1` | Âmbar | 06/09/2026 | 08/09/2026 | substituída por `1.0.0-A` |
 | `1.0.0-A` | Bariloche | 08/09/2026 | 19/09/2026 | substituída pela linha RC |
 | `1.0.2-rc.1` → `rc.22` | Bariloche | 19/09/2026 → 14/10/2026 | 15/10/2026 | encerrada na transição para `3.0` |
-| `3.0` (`3.0.0`) | Calafate | 15/10/2026 | em aberto | linha atual |
+| `3.0` (`3.0.0`) | Calafate | 15/10/2026 | em aberto | série anterior |
+| `4.0` (`4.0.0`) | Disco | em preparação | em aberto | desenvolvimento ativo |
 
 </details>
 
@@ -90,12 +91,13 @@ O nome **Kamafeu** faz referência à tradicional joia em camafeu, esculpida man
   - [macOS](#macos)
   - [Windows](#windows)
 - [Interface de linha de comando](#interface-de-linha-de-comando)
+- [Documentação do projeto](docs/README.md)
 - [Extensões](#extensões)
-- [Contrato de extensões](docs/extensoes.md)
+- [Contrato de extensões](docs/development/extensoes.md)
 - [Tabela de atalhos de teclado](#tabela-de-atalhos-de-teclado)
 - [Estrutura do código-fonte](#estrutura-do-código-fonte)
-- [Mapa detalhado dos arquivos](mapa_de_arquivos_do_projeto.md)
-- [Auditoria comparativa](docs/upstream-improvement-audit.md)
+- [Mapa detalhado dos arquivos](docs/architecture/file-map.md)
+- [Auditoria comparativa](docs/architecture/upstream-improvement-audit.md)
 - [Star History](#star-history)
 - [Licença](#licença)
 
@@ -103,6 +105,8 @@ O nome **Kamafeu** faz referência à tradicional joia em camafeu, esculpida man
 
 ### Piano roll e composição melódica
 - **Ferramentas de edição:** Ponteiro de seleção e movimentação (`V`), lápis de desenho contínuo (`N`), divisão de notas (`C`) e borracha (`E`).
+- **Doze ações na barra do Piano Roll:** repetir frases, esticar/comprimir tempo, arpejar, aplicar strum, ajustar alturas à escala ativa, copiar pitchbend, copiar vibrato, criar uma rampa de dinâmica, distribuir ou alinhar inícios, selecionar notas da mesma altura e inverter a seleção. As ações exigem seleção explícita; cópias e alinhamento usam a nota em foco como origem.
+- **Prévia de transformações:** notas e curvas propostas aparecem sobre a grade antes de aplicar. Repetição aceita de 1 a 8 cópias; escala temporal vai de 50% a 200%; arpejo parte do passo da grade e strum começa com 25 ms entre notas. Novas colisões fora da seleção exigem marcar “Permitir sobreposições”. Aplicar gera uma única etapa de desfazer; mudar a parte ou a seleção cancela a prévia.
 - **Desenho e modelagem de afinação:** Pincel livre de pitch (`P`), glissando em linha reta, pincel gerador de vibrato e suavizador de curvas. Suporte completo a pontos de portamento e envelopes com curvas S, lineares e Bézier.
 - **Suporte a escalas musicais e guia tonal:** Assistente de escalas (Maior, Menor Natural, Harmônica, Melódica, Pentatônicas, Blues, Dórico e Mixolídio) com destaque visual das notas dentro do tom e marcação da tônica.
 - **Indicação visual da tonalidade:** As linhas do piano roll mudam de cor conforme a escala e a tônica escolhidas, facilitando a criação de harmonias; também é possível selecionar notas fora da escala ativa.
@@ -146,7 +150,7 @@ O nome **Kamafeu** faz referência à tradicional joia em camafeu, esculpida man
 
 O Kamafeu Studio conta com um editor de temas em tempo real (`Ctrl + Alt + T` / `Cmd + Alt + T`). Ele permite editar cores da interface e do editor, criar uma biblioteca de temas, importar arquivos antigos ou versionados e exportar temas em JSON.
 
-O tema padrão **Calafate 3.0** combina grafite quente, ameixa suave, coral de goiaba e texto marfim. Os acentos são discretos, sem depender de ciano elétrico ou neon; estados de sucesso, aviso e erro mantêm cores editáveis próprias.
+O tema padrão **Disco Studio 4.0** homenageia o vinil com fundos em preto de disco, tons de papel de encarte e acentos de terracota e âmbar nos rótulos. O preset Calafate continua disponível para quem prefere a identidade visual anterior.
 
 As paletas oficiais são verificadas automaticamente com a razão de contraste WCAG AA
 (4,5:1 para texto normal) entre o texto primário e as superfícies de canvas e painel.
@@ -154,7 +158,10 @@ Temas personalizados não são sobrescritos: a mesma regra fica disponível no n
 como `contrast_ratio_rgb` e `meets_text_contrast`, permitindo que a interface e plugins
 diagnostiquem combinações de baixo contraste sem alterar a escolha do usuário.
 
-#### Calafate 3.0 (padrão 3.0.0)
+#### Disco Studio 4.0 (padrão 4.0.0)
+Preto de vinil, marfim de encarte, terracota de rótulo central e âmbar, mantendo contraste alto e cores semânticas próprias.
+
+#### Calafate 3.0
 Grafite quente, notas em ameixa e seleção coral, com curvas em lilás suave e playhead âmbar. Temas personalizados existentes são preservados na atualização.
 
 #### Pomar Neon (Esmeralda)
@@ -383,7 +390,7 @@ O Kamafeu Studio permite alternar entre o pipeline nativo de processamento e fer
 - **Tainah:** Resampler WORLD integrado ao Kamafeu por uma biblioteca compartilhada sob LGPL-3.0. Estende a sustentação e preserva ataques e caudas conforme os tempos de `oto.ini`, com suporte às flags `g`, `t`, `B` e `H`. Erros de carregamento, análise, síntese ou cobertura são informados sem troca automática para SOLA ou redimensionamento. A biblioteca Tainah 2.1.0 já acompanha os pacotes desktop, então não é preciso instalá-la à parte para usá-la no Kamafeu. O Tainah também pode ser baixado separadamente para testar em outros sintetizadores compatíveis com o protocolo de resampler UTAU. Veja o [repositório do Tainah](https://github.com/studiopomar/Tainah-rt/tree/main) e os [downloads](https://github.com/studiopomar/Tainah-rt/releases/latest). Consulte o [estado auditado dos motores](docs/kfv2/engine-audit.md).
 - **SOLA (Nativo · experimental):** Driver nativo independente e backend explicitamente usado pelo preview KFV 2 atual. A comparação auditiva necessária para escolher um backend de referência ainda não foi concluída.
 - **straycat-rs (UtaUtaUtau):** Motor padrão recomendado para máxima compatibilidade e clareza acústica.
-- **Motores externos:** Suporte transparente a executáveis da comunidade como `Hifisampler`, `macres`, `moresampler`, `OpenMoresampler`, `world4utau`, `TIPS` e `Organum`. Os artefatos de release compilam `straycat-rs` e Organum quando a plataforma permite; o `openmoresampler.exe` versionado do repositório é um artefato separado e só deve ser considerado incluído quando estiver presente no pacote baixado. No macOS e Linux, executáveis Windows dependem do Wine. Consulte os [avisos de terceiros](NOTICE.md).
+- **Motores externos:** Suporte transparente a executáveis da comunidade como `Hifisampler`, `macres`, `moresampler`, `OpenMoresampler`, `world4utau`, `TIPS` e `Organum`. Os artefatos de release compilam `straycat-rs` e Organum quando a plataforma permite; o `openmoresampler.exe` versionado do repositório é um artefato separado e só deve ser considerado incluído quando estiver presente no pacote baixado. No macOS e Linux, executáveis Windows dependem do Wine. Consulte os [avisos de terceiros](docs/legal/NOTICE.md).
 
 ### Motores de junção e emenda de fonemas (Wavtools)
 - **Andromeda (wavtool alternativo):** Implementação nativa que aplica o envelope UTAU por fonema com curva cosseno. A concatenação/alinhamento de fase é fornecida por outros caminhos do mixer.
@@ -778,7 +785,7 @@ cargo run --release --bin kamafeu -- extensions --verify-wasm \
   --grant-permission read_voicebank "extensions"
 
 O manifesto e o exemplo mínimo de plugin estão em
-[`docs/plugin-sdk.md`](docs/plugin-sdk.md) e
+[`docs/development/plugin-sdk.md`](docs/development/plugin-sdk.md) e
 [`examples/extensions/minimal`](examples/extensions/minimal).
 
 # Usar saída estruturada em scripts, CI ou outra ferramenta
@@ -1021,7 +1028,7 @@ filtrá-las sem interpretar mensagens humanas. O render também emite uma linha
 `boundary-rms` por fonema, com RMS de janelas de 10 ms no início e no fim do
 áudio já processado pelo wavtool. Esses valores são diagnósticos: não alteram
 ganho, envelope ou o resultado exportado.
-O contrato completo está em [`docs/render-provenance.md`](docs/render-provenance.md).
+O contrato completo está em [`docs/architecture/render-provenance.md`](docs/architecture/render-provenance.md).
 
 ## Estrutura do código-fonte
 
@@ -1054,7 +1061,7 @@ kamafeu/
 ```
 
 Para a descrição dos arquivos centrais, do fluxo entre camadas e dos novos
-utilitários VENUS, consulte o [Mapa de arquivos do projeto](mapa_de_arquivos_do_projeto.md).
+utilitários VENUS, consulte o [Mapa de arquivos do projeto](docs/architecture/file-map.md).
 
 ## Star History
 
@@ -1065,7 +1072,7 @@ utilitários VENUS, consulte o [Mapa de arquivos do projeto](mapa_de_arquivos_do
 O código original é distribuído sob os termos da [Licença MIT](LICENSE).
 Executáveis, modelos, dados linguísticos, voicebanks, assets e ferramentas
 externas mantêm suas próprias licenças. Consulte o inventário de
-[avisos, referências e créditos de terceiros](NOTICE.md), os [avisos dos
+[avisos, referências e créditos de terceiros](docs/legal/NOTICE.md), os [avisos dos
 resamplers](resamplers/README.md) e os arquivos de licença distribuídos nas
 pastas correspondentes.
 
@@ -1081,7 +1088,7 @@ pastas correspondentes.
   direção do projeto Kamafeu.
 - Os créditos individuais de programação, arte, QA e portabilidade permanecem
   registrados no cabeçalho deste README; contribuições de terceiros estão
-  detalhadas em [NOTICE.md](NOTICE.md).
+  detalhadas em [NOTICE.md](docs/legal/NOTICE.md).
 
 Desenvolvido pelo **Studio Pomar**.
 ### Compatibilidade com CPUs x86_64 antigas

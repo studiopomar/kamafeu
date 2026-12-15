@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn base_pitch_line_joins_adjacent_notes_and_breaks_across_gaps() {
+    let mut segments = Vec::new();
+    let mut current = Vec::new();
+    append_base_pitch_segment(
+        &mut segments,
+        &mut current,
+        vec![Pos2::new(0.0, 10.0), Pos2::new(10.0, 10.0)],
+        false,
+    );
+    append_base_pitch_segment(
+        &mut segments,
+        &mut current,
+        vec![Pos2::new(12.0, 30.0), Pos2::new(20.0, 30.0)],
+        true,
+    );
+    assert!(segments.is_empty());
+    assert_eq!(current.len(), 4);
+    assert_eq!(current[1], Pos2::new(10.0, 10.0));
+    assert_eq!(current[2], Pos2::new(12.0, 30.0));
+
+    append_base_pitch_segment(
+        &mut segments,
+        &mut current,
+        vec![Pos2::new(28.0, 10.0), Pos2::new(38.0, 10.0)],
+        false,
+    );
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].len(), 4);
+    assert_eq!(current.len(), 2);
+}
+
 fn frame(
     ctx: &egui::Context,
     state: &mut PianoRollState,
@@ -7,9 +39,20 @@ fn frame(
     time: f64,
     events: Vec<egui::Event>,
 ) -> (usize, usize) {
+    frame_with_top_inset(ctx, state, notes, time, events, 0.0)
+}
+
+fn frame_with_top_inset(
+    ctx: &egui::Context,
+    state: &mut PianoRollState,
+    notes: &mut Vec<UNote>,
+    time: f64,
+    events: Vec<egui::Event>,
+    top_inset: f32,
+) -> (usize, usize) {
     let mut before = 0;
     let mut changed = 0;
-    let _ = ctx.run(
+    let output = ctx.run(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
             time: Some(time),
@@ -18,9 +61,11 @@ fn frame(
         },
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(top_inset);
                 draw_piano_roll(
                     ui,
                     notes,
+                    None,
                     &[],
                     0.0,
                     &[],
@@ -38,16 +83,98 @@ fn frame(
                     None,
                     crate::config::AppLanguage::PtBr,
                     TimelinePlaybackStatus::default(),
+                    "",
                     &mut |_| {},
                     &mut || before += 1,
                     &mut || changed += 1,
                     &mut |_| {},
-                    &mut |_, _| {},
                 );
             });
         },
     );
+    // Include tessellation: scrolling regenerates the mesh as well as widgets.
+    let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
     (before, changed)
+}
+
+#[test]
+#[ignore = "manual playback-follow performance comparison"]
+fn profile_playback_follow() {
+    use crate::gui::frame_telemetry::{FramePhase, FrameTelemetryCollector};
+    for playing in [false, true] {
+        for (horizontal, vertical) in [(false, false), (true, false), (false, true), (true, true)] {
+            let ctx = egui::Context::default();
+            let mut state = PianoRollState {
+                is_playing: playing,
+                auto_scroll_mode: if horizontal {
+                    AutoScrollMode::StationaryCursor
+                } else {
+                    AutoScrollMode::Off
+                },
+                vertical_pitch_follow: vertical,
+                ..Default::default()
+            };
+            let mut notes: Vec<_> = (0..1500)
+                .map(|i| {
+                    UNote::new(
+                        "ka",
+                        midi_to_note_name(55 + (i % 24) as u8),
+                        i as f64 * 300.0,
+                        250.0,
+                    )
+                })
+                .collect();
+            let mut samples = FrameTelemetryCollector::default();
+            for step in 0..150 {
+                state.playhead_ms = 3000.0
+                    + if playing {
+                        step as f64 * (1000.0 / 60.0)
+                    } else {
+                        0.0
+                    };
+                let start = std::time::Instant::now();
+                frame(&ctx, &mut state, &mut notes, step as f64 / 60.0, vec![]);
+                if step >= 20 {
+                    samples
+                        .record_phase(FramePhase::Playback, start.elapsed().as_secs_f32() * 1000.0);
+                }
+            }
+            eprintln!(
+                "playing={playing} follow H={horizontal} V={vertical}: {:?}",
+                samples.stats(FramePhase::Playback)
+            );
+        }
+    }
+}
+
+#[test]
+fn follow_options_leave_stopped_viewport_unchanged() {
+    let ctx = egui::Context::default();
+    let mut state = PianoRollState::default();
+    let mut notes = vec![UNote::new("ka", "C4", 0.0, 500.0)];
+    frame(&ctx, &mut state, &mut notes, 0.0, vec![]);
+    frame(&ctx, &mut state, &mut notes, 0.02, vec![]);
+    let offset = (state.horizontal_scroll_offset, state.vertical_scroll_offset);
+    let mut time = 0.1;
+    for horizontal in [
+        AutoScrollMode::Off,
+        AutoScrollMode::PageScroll,
+        AutoScrollMode::StationaryCursor,
+    ] {
+        for vertical in [false, true] {
+            state.auto_scroll_mode = horizontal;
+            state.vertical_pitch_follow = vertical;
+            for _ in 0..20 {
+                frame(&ctx, &mut state, &mut notes, time, vec![]);
+                time += 1.0 / 60.0;
+                assert_eq!(
+                    (state.horizontal_scroll_offset, state.vertical_scroll_offset),
+                    offset
+                );
+                assert!(!state.is_playing);
+            }
+        }
+    }
 }
 
 fn button(pos: Pos2, pressed: bool) -> Vec<egui::Event> {
@@ -135,6 +262,110 @@ fn entering_canvas_with_button_held_does_not_create_a_note() {
 }
 
 #[test]
+fn holding_note_still_does_not_change_pitch_or_position() {
+    for playing in [false, true] {
+        let ctx = egui::Context::default();
+        let mut state = PianoRollState {
+            active_tool: EditTool::Pencil,
+            ..Default::default()
+        };
+        let mut notes = Vec::new();
+        frame(&ctx, &mut state, &mut notes, 0.0, vec![]);
+        frame(&ctx, &mut state, &mut notes, 0.02, vec![]);
+        frame(
+            &ctx,
+            &mut state,
+            &mut notes,
+            0.1,
+            button(Pos2::new(200.0, 220.0), true),
+        );
+        frame(
+            &ctx,
+            &mut state,
+            &mut notes,
+            0.2,
+            button(Pos2::new(400.0, 220.0), false),
+        );
+        state.active_tool = EditTool::Pointer;
+        state.is_playing = playing;
+        state.auto_scroll_mode = AutoScrollMode::Off;
+        state.vertical_pitch_follow = false;
+        frame(&ctx, &mut state, &mut notes, 0.8, vec![]);
+        let original = (
+            notes[0].midi_key(),
+            notes[0].position_ms,
+            notes[0].duration_ms,
+        );
+        let point = Pos2::new(300.0, 220.0);
+        frame(&ctx, &mut state, &mut notes, 1.0, button(point, true));
+        assert_eq!(state.dragging_note_idx, Some(0));
+        for step in 1..60 {
+            // The surrounding panels may move the canvas after selection.
+            // A stationary pointer must still be a click, not a pitch edit.
+            frame_with_top_inset(
+                &ctx,
+                &mut state,
+                &mut notes,
+                1.0 + step as f64 / 60.0,
+                vec![],
+                (step as f32 * 3.0).min(40.0),
+            );
+            assert_eq!(
+                (
+                    notes[0].midi_key(),
+                    notes[0].position_ms,
+                    notes[0].duration_ms
+                ),
+                original,
+                "stationary hold changed note, playing={playing}, frame={step}"
+            );
+        }
+        frame(&ctx, &mut state, &mut notes, 2.1, button(point, false));
+        assert!(!state.note_drag_has_moved);
+
+        // Real movement still transposes/moves the note, and returning to
+        // the press position restores it without requiring another click.
+        frame(&ctx, &mut state, &mut notes, 3.0, button(point, true));
+        let moved = point + Vec2::new(40.0, state.row_height);
+        frame(
+            &ctx,
+            &mut state,
+            &mut notes,
+            3.1,
+            vec![egui::Event::PointerMoved(moved)],
+        );
+        assert_eq!(notes[0].midi_key(), original.0 - 1);
+        assert!((notes[0].position_ms - original.1 - 160.0).abs() < 0.01);
+        // Enabling camera follow during a drag must not feed back into pitch.
+        state.vertical_pitch_follow = true;
+        state.auto_scroll_mode = AutoScrollMode::StationaryCursor;
+        for step in 1..10 {
+            frame(
+                &ctx,
+                &mut state,
+                &mut notes,
+                3.1 + step as f64 / 60.0,
+                vec![],
+            );
+            assert_eq!(notes[0].midi_key(), original.0 - 1);
+            assert!((notes[0].position_ms - original.1 - 160.0).abs() < 0.01);
+        }
+        frame(
+            &ctx,
+            &mut state,
+            &mut notes,
+            3.4,
+            vec![egui::Event::PointerMoved(point)],
+        );
+        assert_eq!(
+            (notes[0].midi_key(), notes[0].position_ms),
+            (original.0, original.1)
+        );
+        frame(&ctx, &mut state, &mut notes, 3.5, button(point, false));
+    }
+}
+
+#[test]
 fn selecting_note_keeps_scroll_and_double_click_edits_lyric() {
     let ctx = egui::Context::default();
     let mut state = PianoRollState {
@@ -209,7 +440,7 @@ fn radar_click_scrubs_the_shared_playhead_while_playing() {
 
     assert_eq!(
         state.auto_scroll_mode,
-        crate::gui::types::AutoScrollMode::Off
+        crate::gui::types::AutoScrollMode::StationaryCursor
     );
     assert!(state.horizontal_follow_user_override);
     assert!(state.playhead_ms > 50_000.0);

@@ -19,6 +19,7 @@ pub fn draw_unified_panel(
     lang: crate::config::AppLanguage,
     voicebank: Option<&Voicebank>,
     active_native_singer: Option<&crate::oto::SingerInfo>,
+    active_track_info: Option<(usize, &str, [u8; 3])>,
     recent_voicebanks: &[PathBuf],
     singers_list: &[crate::oto::SingerInfo],
     singer_search_query: &mut String,
@@ -56,6 +57,8 @@ pub fn draw_unified_panel(
             theme,
             lang,
             voicebank,
+            active_native_singer,
+            active_track_info,
             selected_note_idx,
             selected_indices,
             selected_ruler_alias,
@@ -63,82 +66,115 @@ pub fn draw_unified_panel(
         );
         ui.add_space(4.0);
 
-        // --- ALWAYS-VISIBLE VOWEL & FORMANT CONTROLLER (F1 × F2 · BRAPA & TAINAH) ---
-        draw_pinned_formant_editor(
-            ui,
-            theme,
-            lang,
-            voicebank,
-            selected_note_idx,
-            notes,
-            selected_ruler_alias,
-            selected_resampler,
-            playhead_ms,
-            is_playing,
-            animate_controls,
-        );
-        ui.add_space(6.0);
-
         draw_group_tabs(ui, theme, lang, active_tab);
-        ui.add_space(7.0);
+        ui.add_space(5.0);
 
         egui::ScrollArea::vertical()
             .id_salt("unified_inspector_scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| match inspector_group(*active_tab) {
-                InspectorGroup::Track => {
-                    draw_group_description(ui, theme, lang, InspectorGroup::Track, *active_tab);
-                    singer::draw(
-                        ui,
-                        theme,
-                        lang,
-                        voicebank,
-                        active_native_singer,
-                        recent_voicebanks,
-                        singers_list,
-                        singer_search_query,
-                        singers_paths,
-                        vocal_mode_params,
-                        on_load_vb,
-                        on_add_singers_dir,
-                        on_reload_singers,
-                        on_open_gallery,
-                    );
-                }
-                InspectorGroup::Note => {
-                    draw_subtabs(ui, theme, lang, active_tab, InspectorGroup::Note);
-                    draw_group_description(ui, theme, lang, InspectorGroup::Note, *active_tab);
-                    if *active_tab == RightSidebarTab::Phonemes {
-                        phonemes::draw(
+            .show(ui, |ui| {
+                draw_pinned_formant_editor(
+                    ui,
+                    theme,
+                    lang,
+                    voicebank,
+                    selected_note_idx,
+                    notes,
+                    selected_ruler_alias,
+                    selected_resampler,
+                    playhead_ms,
+                    is_playing,
+                    animate_controls,
+                );
+                ui.add_space(7.0);
+
+                match inspector_group(*active_tab) {
+                    InspectorGroup::Track => {
+                        draw_group_description(ui, theme, lang, InspectorGroup::Track, *active_tab);
+                        singer::draw(
                             ui,
                             theme,
                             lang,
                             voicebank,
-                            phoneme_state,
-                            on_preview_phoneme,
-                            on_insert_phoneme,
-                            on_edit_phoneme,
+                            active_native_singer,
+                            active_track_info,
+                            recent_voicebanks,
+                            singers_list,
+                            singer_search_query,
+                            singers_paths,
+                            vocal_mode_params,
+                            on_load_vb,
+                            on_add_singers_dir,
+                            on_reload_singers,
+                            on_open_gallery,
                         );
-                        draw_note_page(
+                    }
+                    InspectorGroup::Note => {
+                        draw_subtabs(ui, theme, lang, active_tab, InspectorGroup::Note);
+                        draw_group_description(ui, theme, lang, InspectorGroup::Note, *active_tab);
+                        if *active_tab == RightSidebarTab::Phonemes {
+                            phonemes::draw(
+                                ui,
+                                theme,
+                                lang,
+                                voicebank,
+                                phoneme_state,
+                                on_preview_phoneme,
+                                on_insert_phoneme,
+                                on_edit_phoneme,
+                            );
+                            draw_note_page(
+                                ui,
+                                note::NoteInspectorSection::Phonemes,
+                                theme,
+                                lang,
+                                voicebank,
+                                vocal_mode_params.phonemizer_mode,
+                                selected_note_idx,
+                                notes,
+                                selected_indices,
+                                selected_ruler_alias,
+                                selected_resampler,
+                                selected_wavtool,
+                                &vocal_mode_params.flags,
+                                on_edit_selected_ruler_alias,
+                            );
+                        } else {
+                            draw_note_page(
+                                ui,
+                                note::NoteInspectorSection::Note,
+                                theme,
+                                lang,
+                                voicebank,
+                                vocal_mode_params.phonemizer_mode,
+                                selected_note_idx,
+                                notes,
+                                selected_indices,
+                                selected_ruler_alias,
+                                selected_resampler,
+                                selected_wavtool,
+                                &vocal_mode_params.flags,
+                                on_edit_selected_ruler_alias,
+                            );
+                        }
+                    }
+                    InspectorGroup::Expression => {
+                        draw_subtabs(ui, theme, lang, active_tab, InspectorGroup::Expression);
+                        draw_group_description(
                             ui,
-                            note::NoteInspectorSection::Phonemes,
                             theme,
                             lang,
-                            voicebank,
-                            vocal_mode_params.phonemizer_mode,
-                            selected_note_idx,
-                            notes,
-                            selected_indices,
-                            selected_ruler_alias,
-                            selected_resampler,
-                            selected_wavtool,
-                            &vocal_mode_params.flags,
-                            on_edit_selected_ruler_alias,
+                            InspectorGroup::Expression,
+                            *active_tab,
                         );
-                    } else {
+                        let page = if *active_tab == RightSidebarTab::Envelope {
+                            note::NoteInspectorSection::Envelope
+                        } else {
+                            note::NoteInspectorSection::Expressions
+                        };
                         draw_note_page(
                             ui,
-                            note::NoteInspectorSection::Note,
+                            page,
                             theme,
                             lang,
                             voicebank,
@@ -153,53 +189,28 @@ pub fn draw_unified_panel(
                             on_edit_selected_ruler_alias,
                         );
                     }
-                }
-                InspectorGroup::Expression => {
-                    draw_subtabs(ui, theme, lang, active_tab, InspectorGroup::Expression);
-                    draw_group_description(
-                        ui,
-                        theme,
-                        lang,
-                        InspectorGroup::Expression,
-                        *active_tab,
-                    );
-                    let page = if *active_tab == RightSidebarTab::Envelope {
-                        note::NoteInspectorSection::Envelope
-                    } else {
-                        note::NoteInspectorSection::Expressions
-                    };
-                    draw_note_page(
-                        ui,
-                        page,
-                        theme,
-                        lang,
-                        voicebank,
-                        vocal_mode_params.phonemizer_mode,
-                        selected_note_idx,
-                        notes,
-                        selected_indices,
-                        selected_ruler_alias,
-                        selected_resampler,
-                        selected_wavtool,
-                        &vocal_mode_params.flags,
-                        on_edit_selected_ruler_alias,
-                    );
-                }
-                InspectorGroup::Engine => {
-                    draw_group_description(ui, theme, lang, InspectorGroup::Engine, *active_tab);
-                    engine::draw(
-                        ui,
-                        theme,
-                        lang,
-                        render_threads,
-                        sample_rate,
-                        selected_resampler,
-                        selected_wavtool,
-                        &mut vocal_mode_params.flags,
-                        custom_resampler_path,
-                        custom_wavtool_path,
-                        discord_rpc_enabled,
-                    );
+                    InspectorGroup::Engine => {
+                        draw_group_description(
+                            ui,
+                            theme,
+                            lang,
+                            InspectorGroup::Engine,
+                            *active_tab,
+                        );
+                        engine::draw(
+                            ui,
+                            theme,
+                            lang,
+                            render_threads,
+                            sample_rate,
+                            selected_resampler,
+                            selected_wavtool,
+                            &mut vocal_mode_params.flags,
+                            custom_resampler_path,
+                            custom_wavtool_path,
+                            discord_rpc_enabled,
+                        );
+                    }
                 }
             });
     });
@@ -210,16 +221,45 @@ fn draw_context_header(
     theme: &ThemeConfig,
     lang: crate::config::AppLanguage,
     voicebank: Option<&Voicebank>,
+    active_native_singer: Option<&crate::oto::SingerInfo>,
+    active_track_info: Option<(usize, &str, [u8; 3])>,
     selected_note_idx: Option<usize>,
     selected_indices: &std::collections::HashSet<usize>,
     selected_ruler_alias: Option<&str>,
     compact: bool,
 ) {
+    let singer = active_native_singer
+        .map(|s| s.name.as_str())
+        .or_else(|| voicebank.map(|vb| vb.name.as_str()))
+        .unwrap_or_else(|| lang.tr("Cantor padrão", "Default singer"));
+
+    ui.horizontal_wrapped(|ui| {
+        if let Some((_t_idx, t_name, t_color)) = active_track_info {
+            let rgb = egui::Color32::from_rgb(t_color[0], t_color[1], t_color[2]);
+            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot_rect.center(), 4.0, rgb);
+            ui.label(
+                RichText::new(t_name)
+                    .size(if compact { 10.5 } else { 11.0 })
+                    .strong()
+                    .color(theme.text_primary_c32()),
+            );
+            ui.label(RichText::new("·").size(10.0).color(theme.text_muted_c32()));
+        }
+        ui.label(
+            RichText::new(singer)
+                .size(if compact { 10.0 } else { 10.5 })
+                .color(theme.text_muted_c32()),
+        );
+    });
+
+    ui.add_space(2.0);
     let context = if selected_indices.len() > 1 {
         format!(
-            "{} {}",
+            "{} {} · {}",
             selected_indices.len(),
-            lang.tr("notas selecionadas", "notes selected")
+            lang.tr("notas", "notes"),
+            lang.tr("edição em grupo", "group edit")
         )
     } else if selected_note_idx.is_some() {
         lang.tr("Nota selecionada", "Selected note").to_string()
@@ -227,28 +267,9 @@ fn draw_context_header(
         lang.tr("Nenhuma nota selecionada", "No note selected")
             .to_string()
     };
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(lang.tr("INSPETOR", "INSPECTOR"))
-                .size(if compact { 9.0 } else { 10.0 })
-                .strong()
-                .color(theme.text_muted_c32()),
-        );
-        ui.add_space(5.0);
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(context)
-                .size(if compact { 10.0 } else { 11.0 })
-                .strong()
-                .color(theme.text_primary_c32()),
-        );
-    });
-    ui.add_space(3.0);
-    ui.horizontal_wrapped(|ui| {
-        let singer = voicebank
-            .map(|vb| vb.name.as_str())
-            .unwrap_or_else(|| lang.tr("Cantor padrão", "Default singer"));
-        ui.label(
-            RichText::new(singer)
                 .size(9.5)
                 .color(theme.text_muted_c32()),
         );
@@ -260,16 +281,8 @@ fn draw_context_header(
                     .color(theme.accent_soft_c32()),
             );
         }
-        if selected_indices.len() > 1 {
-            ui.label(RichText::new("·").size(9.5).color(theme.text_muted_c32()));
-            ui.label(
-                RichText::new(lang.tr("edição em grupo", "group edit"))
-                    .size(9.5)
-                    .color(theme.text_muted_c32()),
-            );
-        }
     });
-    ui.add_space(5.0);
+    ui.add_space(4.0);
     ui.separator();
 }
 
@@ -331,49 +344,51 @@ fn draw_group_tabs(
     lang: crate::config::AppLanguage,
     active_tab: &mut RightSidebarTab,
 ) {
-    for (left, right) in [
-        (InspectorGroup::Track, InspectorGroup::Note),
-        (InspectorGroup::Expression, InspectorGroup::Engine),
-    ] {
-        ui.columns(2, |columns| {
-            for (column, group) in [left, right].into_iter().enumerate() {
-                let column_ui = &mut columns[column];
-                let selected = inspector_group(*active_tab) == group;
-                let label = group_label(group, lang);
-                let text_color = if selected {
-                    theme.text_primary_c32()
-                } else {
-                    theme.text_muted_c32()
-                };
-                let response = Frame::none()
-                    .inner_margin(egui::Margin::symmetric(7.0, 5.0))
-                    .show(column_ui, |ui| {
-                        ui.add_sized(
-                            [ui.available_width(), 18.0],
-                            egui::Label::new(
-                                RichText::new(label).size(10.5).strong().color(text_color),
-                            )
-                            .sense(egui::Sense::click()),
+    let groups = [
+        InspectorGroup::Track,
+        InspectorGroup::Note,
+        InspectorGroup::Expression,
+        InspectorGroup::Engine,
+    ];
+    ui.columns(4, |columns| {
+        for (column, group) in groups.into_iter().enumerate() {
+            let column_ui = &mut columns[column];
+            let selected = inspector_group(*active_tab) == group;
+            let label = group_label(group, lang);
+            let text_color = if selected {
+                theme.text_primary_c32()
+            } else {
+                theme.text_muted_c32()
+            };
+            let response = Frame::none()
+                .inner_margin(egui::Margin::symmetric(4.0, 4.0))
+                .show(column_ui, |ui| {
+                    ui.add_sized(
+                        [ui.available_width(), 18.0],
+                        egui::Label::new(
+                            RichText::new(label).size(10.0).strong().color(text_color),
                         )
-                    })
-                    .inner;
-                if selected {
-                    let indicator = Rect::from_min_max(
-                        Pos2::new(response.rect.left() + 8.0, response.rect.bottom() + 1.0),
-                        Pos2::new(response.rect.right() - 8.0, response.rect.bottom() + 2.5),
-                    );
-                    column_ui.painter().rect_filled(
-                        indicator,
-                        Rounding::same(1.0),
-                        theme.accent_soft_c32(),
-                    );
-                }
-                if response.clicked() {
-                    *active_tab = group_default_section(group);
-                }
+                        .sense(egui::Sense::click()),
+                    )
+                })
+                .inner
+                .on_hover_text(group_description(group, group_default_section(group), lang));
+            if selected {
+                let indicator = Rect::from_min_max(
+                    Pos2::new(response.rect.left() + 4.0, response.rect.bottom() + 1.0),
+                    Pos2::new(response.rect.right() - 4.0, response.rect.bottom() + 2.5),
+                );
+                column_ui.painter().rect_filled(
+                    indicator,
+                    Rounding::same(1.0),
+                    theme.accent_soft_c32(),
+                );
             }
-        });
-    }
+            if response.clicked() {
+                *active_tab = group_default_section(group);
+            }
+        }
+    });
 }
 
 fn draw_subtabs(
@@ -470,18 +485,13 @@ fn group_description(
 }
 
 fn draw_group_description(
-    ui: &mut egui::Ui,
-    theme: &ThemeConfig,
-    lang: crate::config::AppLanguage,
-    group: InspectorGroup,
-    section: RightSidebarTab,
+    _ui: &mut egui::Ui,
+    _theme: &ThemeConfig,
+    _lang: crate::config::AppLanguage,
+    _group: InspectorGroup,
+    _section: RightSidebarTab,
 ) {
-    ui.label(
-        RichText::new(group_description(group, section, lang))
-            .size(9.0)
-            .color(theme.text_muted_c32()),
-    );
-    ui.add_space(5.0);
+    // Group descriptions are now shown as hover tooltips on the 4 group tabs.
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -509,7 +519,9 @@ fn draw_pinned_formant_editor(
     let target_idx = if is_playing {
         notes
             .iter()
-            .position(|n| playhead_ms >= n.position_ms && playhead_ms < n.position_ms + n.duration_ms)
+            .position(|n| {
+                playhead_ms >= n.position_ms && playhead_ms < n.position_ms + n.duration_ms
+            })
             .or(selected_note_idx.filter(|&idx| idx < notes.len()))
             .unwrap_or(0)
     } else if let Some(idx) = selected_note_idx.filter(|&idx| idx < notes.len()) {
@@ -517,7 +529,9 @@ fn draw_pinned_formant_editor(
     } else {
         notes
             .iter()
-            .position(|n| playhead_ms >= n.position_ms && playhead_ms < n.position_ms + n.duration_ms)
+            .position(|n| {
+                playhead_ms >= n.position_ms && playhead_ms < n.position_ms + n.duration_ms
+            })
             .unwrap_or(0)
     };
 
@@ -526,7 +540,10 @@ fn draw_pinned_formant_editor(
     let pitch_str = note.pitch.clone();
     let query_alias = selected_ruler_alias.unwrap_or_else(|| lyric.trim());
     let consonant_ms = voicebank
-        .and_then(|vb| vb.find_mapped_entry(query_alias, &pitch_str).map(|e| e.consonant))
+        .and_then(|vb| {
+            vb.find_mapped_entry(query_alias, &pitch_str)
+                .map(|e| e.consonant)
+        })
         .unwrap_or(50.0);
 
     let pb_state = formant_chart::PlaybackFormantState {
@@ -541,9 +558,19 @@ fn draw_pinned_formant_editor(
     let is_open = ui.data_mut(|d| *d.get_temp_mut_or(id, true));
 
     let header_text = if is_playing {
-        format!("▶ {} · '{}' ({})", lang.tr("Formantes Ao Vivo", "Live Formants"), note.lyric, note.pitch)
+        format!(
+            "▶ {} · '{}' ({})",
+            lang.tr("Formantes Ao Vivo", "Live Formants"),
+            note.lyric,
+            note.pitch
+        )
     } else {
-        format!("{} · '{}' ({})", lang.tr("Vogal & Formantes", "Vowel & Formants"), note.lyric, note.pitch)
+        format!(
+            "{} · '{}' ({})",
+            lang.tr("Vogal & Formantes", "Vowel & Formants"),
+            note.lyric,
+            note.pitch
+        )
     };
 
     let header_col = if is_playing {
@@ -561,7 +588,12 @@ fn draw_pinned_formant_editor(
             ui.data_mut(|d| d.insert_temp(id, !is_open));
         }
         if ui
-            .link(RichText::new(&header_text).strong().size(11.0).color(header_col))
+            .link(
+                RichText::new(&header_text)
+                    .strong()
+                    .size(11.0)
+                    .color(header_col),
+            )
             .clicked()
         {
             ui.data_mut(|d| d.insert_temp(id, !is_open));

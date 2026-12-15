@@ -109,7 +109,8 @@ impl KamafeuStudioApp {
         let mut diffsinger_path = None;
         if let Some(path) = config.last_voicebank.as_ref().filter(|path| path.is_dir()) {
             if path.join("character.yaml").is_file()
-                && (path.join("dsconfig.yaml").is_file() || path.join("configs/dsconfig.yaml").is_file())
+                && (path.join("dsconfig.yaml").is_file()
+                    || path.join("configs/dsconfig.yaml").is_file())
             {
                 if let Ok(bank) = crate::voicebank::diffsinger::DiffSingerBank::inspect(path) {
                     if let Some(track) = project.tracks.first_mut() {
@@ -117,16 +118,21 @@ impl KamafeuStudioApp {
                         track.singer = bank.name.clone();
                         track.voicebank_path = Some(path.display().to_string());
                         track.native_voicebank = None;
-                        track.diffsinger_language = bank.language_ids.contains_key("pt").then(|| "pt".into())
+                        track.diffsinger_language = bank
+                            .language_ids
+                            .contains_key("pt")
+                            .then(|| "pt".into())
                             .or_else(|| bank.language_ids.contains_key("en").then(|| "en".into()))
                             .or_else(|| bank.languages.first().cloned());
                         track.diffsinger_speaker = bank.speakers.first().cloned();
-                        track.diffsinger_phonemizer = Some(if bank.language_ids.contains_key("pt") {
-                            crate::voicebank::diffsinger::DiffSingerPhonemizer::BrapaPhonetic
-                        } else {
-                            crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic
-                        });
-                        track.diffsinger_provider = Some(crate::voicebank::diffsinger::ExecutionProvider::Cpu);
+                        track.diffsinger_phonemizer =
+                            Some(if bank.language_ids.contains_key("pt") {
+                                crate::voicebank::diffsinger::DiffSingerPhonemizer::BrapaPhonetic
+                            } else {
+                                crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic
+                            });
+                        track.diffsinger_provider =
+                            Some(crate::voicebank::diffsinger::ExecutionProvider::Cpu);
                     }
                     project.voicebank = Some(bank.name.clone());
                     project.voicebank_path = Some(path.display().to_string());
@@ -402,12 +408,12 @@ impl KamafeuStudioApp {
             export_cancel: None,
             active_track_index: 0,
             singers_list: crate::oto::SingerScanner::scan_directories(&singer_scan_paths),
+            voicebank_cache: std::collections::HashMap::new(),
+            last_synced_track_signature: None,
             singer_search_query: String::new(),
             singers_gallery_window_open: false,
             config,
             discord_rpc: crate::discord_rpc::DiscordRpcManager::new(),
-            copaiba_app: crate::copaiba::gui::CopaibaToolkitApp::default(),
-            copaiba_window_open: false,
             packages_window_open: false,
             packages_target_os: 0,
             packages_search: String::new(),
@@ -427,6 +433,10 @@ impl KamafeuStudioApp {
             autopitch_window_open: false,
             autopitch_options: crate::dsp::AutoPitchOptions::default(),
             autopitch_scope: crate::dsp::AutoPitchScope::SelectedOnly,
+            autopitch_onnx_model_path: None,
+            autopitch_onnx_vocab_path: None,
+            utau_guide_window_open: false,
+            utau_guide_options: crate::oto::UtauGuideOptions::default(),
             batch_lyrics_open: false,
             batch_lyrics_buffer: String::new(),
             last_window_title: String::new(),
@@ -482,6 +492,7 @@ impl KamafeuStudioApp {
             fx_rack_dialog_state: fx_rack_dialog::FxRackDialogState::default(),
             fx_preview_refresh_pending: false,
             frame_time_ema_ms: 16.67,
+            frame_telemetry: crate::gui::frame_telemetry::FrameTelemetryCollector::default(),
             last_frame_instant: Instant::now(),
             is_dirty: false,
             exit_confirmation_open: false,

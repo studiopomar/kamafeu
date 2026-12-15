@@ -12,10 +12,10 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | `Cargo.toml` | Manifesto principal do Rust: dependências, metadados do pacote e configurações do Android NDK (`cargo-apk`). |
 | `Cargo.lock` | Registro de versões exatas e árvores de dependências resolvidas do Cargo. |
 | `build.rs` | Script de compilação para geração de recursos do sistema e ícones nativos. |
-| `CHANGELOG.md` | Histórico cronológico de lançamentos, novas funcionalidades, melhorias e correções. |
+| `docs/project/CHANGELOG.md` | Histórico cronológico de lançamentos, novas funcionalidades, melhorias e correções. |
 | `LICENSE` | Licença MIT sob a qual o Kamafeu Studio é distribuído. |
 | `README.md` | Apresentação do projeto, guia de primeiros passos, arquitetura, compilação multi-SO e atalhos. |
-| `mapa_de_arquivos_do_projeto.md` | Índice técnico completo de arquivos e suas atribuições arquiteturais no código. |
+| `docs/architecture/file-map.md` | Índice técnico completo de arquivos e suas atribuições arquiteturais no código. |
 | `assets/` | Recursos estáticos: ícones do sistema, imagens de interface e fontes TTF (`Outfit`). |
 | `docs/` | Guias de desenvolvimento, documentação técnica de assinatura de APKs e notas de arquitetura. |
 | `res/` | Recursos específicos de empacotamento do Android (`res/mipmap` e manifestos). |
@@ -30,12 +30,25 @@ Este documento serve como referência e índice técnico completo de todos os ar
 
 | Arquivo | Descrição |
 | --- | --- |
-| `src/main.rs` | Ponto de entrada do executável `kamafeu`. Processa argumentos de linha de comando (CLI), despacho de comandos em lote (`render`, `voicebank-info`) e inicialização da janela gráfica via `eframe`. |
+| `src/main.rs` | Ponto de entrada enxuto do executável `kamafeu`: delega parsing e execução de CLI a `src/cli/` e inicia a janela gráfica via `eframe`. |
 | `src/lib.rs` | Biblioteca central (`kamafeu`). Reexporta módulos públicos, tipos fundamentais e pontos de integração para builds de desktop e Android (`cdylib`). |
 | `src/config.rs` | Gerenciamento de configurações e preferências do usuário (idioma, tema, resampler/wavtool selecionados, buffers de áudio, caminhos de voicebank e persistência JSON em disco). |
 | `src/discord_rpc.rs` | Integração com Discord Rich Presence: envia status de edição, projeto atual, cantor selecionado e tempo decorrido para o perfil do usuário no Discord. |
 | `src/copaiba_bridge.rs` | Ponte de sincronização entre o editor principal e o utilitário Copaiba para edição de `oto.ini` em tempo real. |
 | `src/dialogs.rs` | Interface unificada de despacho de diálogos modais e mensagens de alerta da interface gráfica. |
+| `src/plugins.rs` | Runtime e gerenciador de plugins de efeitos/extensões em WebAssembly (`.wasm`) e manifestos de extensões. |
+| `src/terminal_log.rs` | Subsistema de logs estruturados no terminal e integração opcional com painel TUI nativo (`src/terminal_log/tui.rs`). |
+
+---
+
+## `src/cli/` — Subcomandos de Linha de Comando, Automação e Relatórios
+
+| Arquivo | Descrição |
+| --- | --- |
+| `src/cli/mod.rs` | Orquestrador da interface de linha de comando (`run_cli`), parsing de flags globais e despacho de subcomandos (`render`, `voicebank-info`, `benchmark`, `migrate-kfv2`, `pack-kfv2`, `diffsinger-audit`, `ui-automation`). |
+| `src/cli/automation.rs` | Executor de scripts de automação de interface (`ui-automation`) e testes de regressão visual headless/offscreen. |
+| `src/cli/reports.rs` | Geradores de relatórios de diagnóstico, benchmarks comparativos de motores, auditoria de bancos DiffSinger e empacotamento/migração KFV 2. |
+| `src/cli/render_cmd.rs` | Pipeline de renderização e exportação via linha de comando (`--render`), com suporte a seleção de faixas, motores e formatos. |
 
 ---
 
@@ -69,7 +82,11 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | Arquivo | Descrição |
 | --- | --- |
 | `src/copaiba/mod.rs` | Módulo central do Copaiba: estruturas de dados de edição de amostras, aliases e gerenciamento de arquivos. |
-| `src/copaiba/gui.rs` | Interface visual do Copaiba: renderização gráfica da forma de onda da amostra WAV, réguas de calibração interativa dos parâmetros da `oto.ini` (*Offset*, *Consonant*, *Cutoff*, *Preutterance*, *Overlap*) com arraste de linhas e teste de reprodução por fatia. |
+| `src/copaiba/gui.rs` | Interface visual do Copaiba: renderização gráfica da forma de onda da amostra WAV, réguas de calibração interativa dos parâmetros da `oto.ini` (*Offset*, *Consonant*, *Cutoff*, *Preutterance*, *Overlap*), preview/comparação A/B de síntese e teste de reprodução por fatia. |
+| `src/copaiba/gui/native_kfv2_ui.rs` | Painel dedicado à autoria e revisão em lote de bancos nativos **KFV 2** (`voicebank.json`), com filtro de unidades, auto-refinamento de bordas e comparação A/B (`SOLA` vs `Tainah WORLD`). |
+| `src/copaiba/gui/kamuse_ui.rs` | Interface guiada de gravação, segmentação CVC e marcação assistida do fluxo de autoria **KAMUSE**. |
+| `src/copaiba/native_project.rs` | Modelo de projeto de autoria nativa KFV 2 no Copaiba, validação de unidades, revisão em lote e auto-refinamento de silêncio e zero-crossing. |
+| `src/copaiba/kamuse.rs` | Motor de sessão de gravação guiada, listas de prompts fonéticos e geração de bancos do fluxo **KAMUSE**. |
 
 ---
 
@@ -78,8 +95,9 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | Arquivo | Descrição |
 | --- | --- |
 | `src/drivers/mod.rs` | Módulo central de drivers. Enumera motores conhecidos e define traits de interoperabilidade. |
-| `src/drivers/resampler_driver.rs` | Trait `ResamplerDriver` e implementações dos motores de afinação: `NativeVenusResamplerDriver` (VENUS), `ExternalResamplerDriver` (straycat-rs e outros via CLI) e `MacResDriver`. |
+| `src/drivers/resampler_driver.rs` | Trait `ResamplerDriver` e implementações dos motores de afinação: `NativeVenusResamplerDriver` (VENUS), `TainahResamplerDriver` (Tainah WORLD), `ExternalResamplerDriver` (straycat-rs e outros via CLI) e `MacResDriver`. |
 | `src/drivers/wavtool_driver.rs` | Trait `WavtoolDriver` e implementações dos motores de junção: `NativeWavtoolDriver` (Andromeda) e `WavtoolYawuDriver` / `ExternalWavtoolDriver` (via CLI). |
+| `src/drivers/tainah_ffi.rs` | Bindings FFI seguros em Rust para a biblioteca nativa C/C++ **Tainah** (vocoder WORLD com análise Harvest/CheapTrick/D4C e telemetria de tempo). |
 | `src/drivers/process.rs` | Utilitários de invocação de subprocessos do sistema operacional com suporte a execução direta e Wine no Linux/macOS. |
 
 ---
@@ -90,7 +108,9 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | --- | --- |
 | `src/dsp/mod.rs` | Módulo raiz do pipeline DSP. Exporta algoritmos de afinação, detecção de pitch e envelopes. |
 | `src/dsp/venus.rs` | **Motor VENUS:** Sintetizador vocal nativo em Rust. Análise de periodicidade com YIN, interpolação espectral, modelagem formântica e síntese por fase mínima. |
+| `src/dsp/world_resampler.rs` | Integração DSP do resampler **Tainah WORLD** para síntese vocal e preservação formântica de alta fidelidade. |
 | `src/dsp/autopitch.rs` | Sistema de afinação orgânica automática (*Auto-Pitch*): gera portamentos, overshoot de ataque e vibratos dinâmicos ajustados ao andamento. |
+| `src/dsp/autopitch_onnx.rs` | Motor neural opcional de *Auto-Pitch* via ONNX Runtime (`ort`), com diagnóstico guiado de assets ausentes e fallback heurístico transparente. |
 | `src/dsp/pitch.rs` | Estrutura e manipulação contínua de curvas de pitch bend, interpolação linear, Bézier e curvas em S. |
 | `src/dsp/pitch_bend.rs` | Cálculo e aplicação de modulação de frequência de notas individuais. |
 | `src/dsp/pitch_encoder.rs` | Codificação e decodificação de curvas de afinação UTAU (`PBType`, `PBDst`, base64 e valores numéricos). |
@@ -130,7 +150,13 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | `src/gui/editor_panels.rs` | Orquestração dos painéis laterais retráteis (arranjos, inspetor, régua). |
 | `src/gui/toolbar.rs` | Barra de ferramentas superior: seleção de ferramentas (Ponteiro, Lápis, Pitch, Corte, Borracha), quantização de grid e snap. |
 | `src/gui/transport.rs` | Controles de reprodução: Play, Stop, Loop, Gravação, BPM, Métrica e posição de tempo em ms / compassos. |
-| `src/gui/arrangement.rs` | Painel de arranjo multifaixa: listagem de faixas vocais, controles de Volume, Pan, Mute, Solo e seleção de cantor. |
+| `src/gui/arrangement.rs` | Painel de arranjo multifaixa: utilitários compartilhados de faixas, roteamento de subgrupos/buses (`bus_group`), automação de Volume/Pan e medidores. |
+| `src/gui/arrangement/horizontal.rs` | Renderização da visão de arranjo horizontal clássica (timeline de faixas, clipes e cabeçalhos de mixagem). |
+| `src/gui/arrangement/vertical.rs` | Renderização da visão de arranjo vertical em colunas (estilo tracker/session view com medidores e controles compactos). |
+| `src/gui/frame_telemetry.rs` | Coletor leve de telemetria de frame-time com percentis `P50`/`P95`/`P99` separados por fase (`UiPaint`, `PlaybackTick`, `BackgroundRenderPoll`). |
+| `src/gui/fx_rack_dialog.rs` | Estado de sessão, presets do usuário e persistência em disco do Rack de Efeitos por faixa. |
+| `src/gui/fx_rack_ui.rs` | Componentes visuais compartilhados do Rack de Efeitos (knobs, medidores e módulos de cadeia). |
+| `src/gui/fx_eq_graph.rs` | Gráfico interativo de resposta em frequência para o Equalizador de 31 bandas e filtros paramétricos. |
 | `src/gui/inspector.rs` | Painel inspetor lateral direito: propriedades da nota selecionada, parâmetros do oto.ini e expressões dinâmicas. |
 | `src/gui/left_panel.rs` | Painel lateral esquerdo: biblioteca de cantores, lista de voicebanks e navegador de arquivos. |
 | `src/gui/right_panel.rs` | Painel lateral complementar para inspeção e propriedades avançadas. |
@@ -162,6 +188,9 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | Arquivo / Subpasta | Descrição |
 | --- | --- |
 | `src/gui/piano_roll/mod.rs` | Módulo central do piano roll: desenho das teclas, grade métrica e notas. |
+| `src/gui/piano_roll/ruler.rs` | Renderização e interação da régua temporal superior do piano roll, indicadores de compasso, loop, marcadores e seções. |
+| `src/gui/piano_roll/pitch_engine.rs` | Cálculo, cache visual e edição interativa de curvas de pitch, portamentos, vibrato e sobreposição de contornos no piano roll. |
+| `src/gui/piano_roll/batch_tools.rs` | Ferramentas de edição musical em lote diretamente no piano roll (quantização, legato, humanização e limpeza de parâmetros). |
 | `src/gui/piano_roll/grid.rs` | Renderização da grade tonal (linhas de semitons) e métrica temporal (compassos/tempos). |
 | `src/gui/piano_roll/state.rs` | Estado transitório de arraste de notas, seleção, zoom e scroll. |
 | `src/gui/piano_roll/context_menu.rs` | Menu de contexto acionado pelo clique direito sobre notas e na área de trabalho. |
@@ -220,6 +249,8 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | `src/gui/dialogs/voicebank.rs` | Diálogo de propriedades e detalhes do banco de voz. |
 | `src/gui/dialogs/folder_picker.rs` | Seletor nativo/incorporado de diretórios de voicebanks e projetos. |
 | `src/gui/dialogs/project.rs` | Configurações de propriedades do projeto ativo. |
+| `src/gui/dialogs/project_diagnostics.rs` | Painel de diagnóstico de integridade do projeto, validação de fonemas e resolução de problemas. |
+| `src/gui/dialogs/recovery_snapshots.rs` | Diálogo de inspeção de snapshots de recuperação e comparação/restauração seletiva (andamento, faixas ou marcadores/seções) com Undo transacional. |
 | `src/gui/dialogs/templates.rs` | Seleção de modelos pré-configurados de projeto. |
 
 ### `src/gui/preferences_dialog/` — Painel de Preferências
@@ -234,6 +265,7 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | `src/gui/preferences_dialog/ui_workflow.rs` | Preferências de layout, comportamento do cursor e atalhos. |
 | `src/gui/preferences_dialog/export_defaults.rs` | Padrões de taxa de amostragem e formato de exportação. |
 | `src/gui/preferences_dialog/diagnostics.rs` | Ferramentas de diagnóstico do sistema e status dos motores. |
+| `src/gui/preferences_dialog/packages.rs` | Gerenciador integrado de pacotes: listagem, instalação atômica, atualização e validação de voicebanks, engines e plugins WASM a partir de arquivos (`.kfv`/`.zip`/`.wasm`) ou pastas. |
 | `src/gui/preferences_dialog/presets_and_help.rs` | Perfis pré-definidos de configuração e ajuda. |
 | `src/gui/preferences_dialog/experimental.rs` | Habilitação de funcionalidades experimentais em teste. |
 
@@ -257,12 +289,33 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | Arquivo | Descrição |
 | --- | --- |
 | `src/phonemizer/mod.rs` | Módulo raiz e trait unificada `Phonemizer` para resolução de letras em cadeias fonéticas. |
+| `src/phonemizer/g2p_rules.rs` | Dicionários e regras heurísticas G2P (Grafema para Fonema) multi-idioma, reparos de cobertura fonética e sugestões automáticas. |
 | `src/phonemizer/japanese.rs` | Fonemizador Japonês: suporte a bancos CV (Hiragana), VCV e CVVC. |
+| `src/phonemizer/japanese_tables.rs` | Tabelas estáticas de conversão Hiragana/Katakana/Romaji, mapeamentos CVVC e classes consonantais japonesas. |
+| `src/phonemizer/presamp.rs` | Parser completo e motor de resolução de configurações `presamp.ini` para bancos japoneses e multi-estilo. |
+| `src/phonemizer/japanese_tests.rs` | Suíte de testes unitários do fonemizador japonês e compatibilidade `presamp.ini`. |
 | `src/phonemizer/romaji.rs` | Conversor ortográfico Romaji para Kana (Hiragana / Katakana). |
 | `src/phonemizer/portuguese.rs` | Fonemizador Português Brasileiro (G2P - Grafema para Fonema). |
 | `src/phonemizer/brapa.rs` | Implementação do padrão fonético brasileiro **BRAPA VCCV**, CVC e CVVC. |
 | `src/phonemizer/english.rs` | Fonemizador Inglês com suporte a encontros consonantais complexos. |
 | `src/phonemizer/vccv.rs` | Lógica geral para encadeamento e segmentação de transições VCCV (Vogal-Consoante-Consoante-Vogal). |
+| `src/phonemizer/tests.rs` | Testes unitários integrados de fonemização, cobertura de bancos e regras G2P. |
+
+---
+
+## `src/voicebank/` — Bancos de Voz Nativos (KFV 2), DiffSinger e Cantores
+
+| Arquivo | Descrição |
+| --- | --- |
+| `src/voicebank/mod.rs` | Módulo raiz do subsistema de voicebanks de nova geração (KFV 2, DiffSinger e perfis de cantor). |
+| `src/voicebank/native.rs` | Especificação e carregador do formato nativo **KFV 2** (`voicebank.json`), camadas de expressão, unidades fonéticas e validação acústica. |
+| `src/voicebank/planner.rs` | Planejador de concatenação e seleção de unidades fonéticas para frases musicais em bancos KFV 2. |
+| `src/voicebank/render.rs` | Motor de síntese de frases para bancos KFV 2 com suporte aos backends **SOLA** e **Tainah WORLD** e comparação acústica A/B (`compare_phrase_backends`). |
+| `src/voicebank/migration.rs` | Conversor e migrador de bancos legados (`oto.ini` / KFV 1) para o esquema estruturado **KFV 2** e empacotamento `.kfv`. |
+| `src/voicebank/diffsinger.rs` | Descoberta, manifesto (`dsconfig.yaml` / `dsdur.yaml`) e validação de bancos de voz neurais **DiffSinger**. |
+| `src/voicebank/diffsinger_render.rs` | Pipeline de inferência ONNX para **DiffSinger** (acústico + vocoder NSF-HiFiGAN), com diagnósticos guiados de modelos e fallback automático CoreML -> CPU. |
+| `src/voicebank/cantor.rs` | Perfil unificado de cantor (`CantorProfile`), metadados visuais e associação de timbres. |
+| `src/voicebank/project.rs` | Integração e resolução de voicebanks ativos no contexto das faixas e partes de um projeto. |
 
 ---
 
@@ -271,7 +324,8 @@ Este documento serve como referência e índice técnico completo de todos os ar
 | Arquivo | Descrição |
 | --- | --- |
 | `src/project/mod.rs` | Módulo raiz do modelo de projeto. |
-| `src/project/model.rs` | Estruturas de dados principais da DAW: `Project`, `Track`, `Part`, `Note`, `Phoneme`, `PitchCurve`, `Envelope` e parâmetros de automação musical. |
+| `src/project/model.rs` | Estruturas de dados principais da DAW: `Project`, `UTrack` (com subgrupos `bus_group` e curvas `volume_automation`/`pan_automation`), `UVoicePart`, `UNote`, `PitchCurve`, `Envelope` e marcadores. |
+| `src/project/diff.rs` | Comparação estrutural entre snapshots de projeto (`ProjectDiffSummary`) e restauração seletiva de andamento, faixas ou marcadores/seções. |
 
 ---
 

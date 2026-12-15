@@ -776,13 +776,17 @@ impl ProjectRenderer {
             .iter()
             .filter_map(|(index, track)| track.native_voicebank.as_ref().map(|_| *index))
             .collect();
-        let diffsinger_track_indices: Vec<usize> = audible_tracks.iter().filter_map(|(index, track)| {
-            let path = track.voicebank_path.as_deref()?;
-            let root = std::path::Path::new(path);
-            (root.join("character.yaml").is_file()
-                && (root.join("dsconfig.yaml").is_file() || root.join("configs/dsconfig.yaml").is_file()))
+        let diffsinger_track_indices: Vec<usize> = audible_tracks
+            .iter()
+            .filter_map(|(index, track)| {
+                let path = track.voicebank_path.as_deref()?;
+                let root = std::path::Path::new(path);
+                (root.join("character.yaml").is_file()
+                    && (root.join("dsconfig.yaml").is_file()
+                        || root.join("configs/dsconfig.yaml").is_file()))
                 .then_some(*index)
-        }).collect();
+            })
+            .collect();
         if !native_track_indices.is_empty() || !diffsinger_track_indices.is_empty() {
             if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
                 return RenderedAudio::empty(sample_rate, 2);
@@ -977,36 +981,68 @@ impl ProjectRenderer {
                     return RenderedAudio::empty(sample_rate, 2);
                 }
                 let track = &project.tracks[track_index];
-                let bank_path = track.voicebank_path.as_deref().expect("DiffSinger track has a path");
+                let bank_path = track
+                    .voicebank_path
+                    .as_deref()
+                    .expect("DiffSinger track has a path");
                 let bank = match crate::voicebank::diffsinger::DiffSingerBank::inspect(bank_path) {
                     Ok(bank) if bank.loadable => bank,
-                    Ok(bank) => return RenderedAudio::failed(sample_rate, format!(
-                        "faixa '{}': banco DiffSinger indisponível: {}", track.name,
-                        bank.diagnostic.unwrap_or_else(|| "configuração incompleta".into())
-                    )),
-                    Err(error) => return RenderedAudio::failed(sample_rate, format!(
-                        "faixa '{}': não foi possível carregar o banco DiffSinger: {error}", track.name
-                    )),
+                    Ok(bank) => {
+                        return RenderedAudio::failed(
+                            sample_rate,
+                            format!(
+                                "faixa '{}': banco DiffSinger indisponível: {}",
+                                track.name,
+                                bank.diagnostic
+                                    .unwrap_or_else(|| "configuração incompleta".into())
+                            ),
+                        )
+                    }
+                    Err(error) => {
+                        return RenderedAudio::failed(
+                            sample_rate,
+                            format!(
+                                "faixa '{}': não foi possível carregar o banco DiffSinger: {error}",
+                                track.name
+                            ),
+                        )
+                    }
                 };
-                let legacy_pt_default = track.diffsinger_phonemizer.is_none()
-                    && bank.language_ids.contains_key("pt");
+                let legacy_pt_default =
+                    track.diffsinger_phonemizer.is_none() && bank.language_ids.contains_key("pt");
                 let language = if legacy_pt_default {
                     Some("pt")
                 } else {
-                    track.diffsinger_language.as_deref()
+                    track
+                        .diffsinger_language
+                        .as_deref()
                         .filter(|language| bank.language_ids.contains_key(*language))
                         .or_else(|| bank.language_ids.contains_key("pt").then_some("pt"))
                         .or_else(|| bank.language_ids.contains_key("en").then_some("en"))
                         .or_else(|| bank.language_ids.keys().next().map(String::as_str))
                 };
                 let Some(language) = language else {
-                    return RenderedAudio::failed(sample_rate, format!("faixa '{}': o banco DiffSinger não declara idiomas", track.name));
+                    return RenderedAudio::failed(
+                        sample_rate,
+                        format!(
+                            "faixa '{}': o banco DiffSinger não declara idiomas",
+                            track.name
+                        ),
+                    );
                 };
-                let speaker = track.diffsinger_speaker.as_deref()
+                let speaker = track
+                    .diffsinger_speaker
+                    .as_deref()
                     .filter(|speaker| bank.speaker_embeddings.contains_key(*speaker))
                     .or_else(|| bank.speakers.first().map(String::as_str));
                 let Some(speaker) = speaker else {
-                    return RenderedAudio::failed(sample_rate, format!("faixa '{}': o banco DiffSinger não declara speakers", track.name));
+                    return RenderedAudio::failed(
+                        sample_rate,
+                        format!(
+                            "faixa '{}': o banco DiffSinger não declara speakers",
+                            track.name
+                        ),
+                    );
                 };
                 let provider = track.diffsinger_provider.unwrap_or_default();
                 let phonemizer = track.diffsinger_phonemizer.unwrap_or_else(|| {
@@ -1017,24 +1053,45 @@ impl ProjectRenderer {
                     }
                 });
                 if let Some(callback) = on_progress {
-                    callback(diff_index as f32 / diffsinger_track_indices.len() as f32,
-                        &format!("[DiffSinger · {provider:?}] Preparando {} ({language}, {speaker})", track.name));
+                    callback(
+                        diff_index as f32 / diffsinger_track_indices.len() as f32,
+                        &format!(
+                            "[DiffSinger · {provider:?}] Preparando {} ({language}, {speaker})",
+                            track.name
+                        ),
+                    );
                 }
                 let notes = Self::notes_for_track(project, track_index, start_ms, end_ms);
                 let samples = match crate::voicebank::diffsinger_render::render_track(
-                    &bank, &notes, language, phonemizer, speaker, provider, sample_rate, cancel,
+                    &bank,
+                    &notes,
+                    language,
+                    phonemizer,
+                    speaker,
+                    provider,
+                    sample_rate,
+                    cancel,
                 ) {
                     Ok(samples) => samples,
-                    Err(error) => return RenderedAudio::failed(sample_rate, format!(
-                        "faixa '{}': render DiffSinger falhou: {error}", track.name
-                    )),
+                    Err(error) => {
+                        return RenderedAudio::failed(
+                            sample_rate,
+                            format!("faixa '{}': render DiffSinger falhou: {error}", track.name),
+                        )
+                    }
                 };
                 if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
                     return RenderedAudio::empty(sample_rate, 2);
                 }
                 let mut samples = samples;
-                Self::mix_track_into(&mut mixed.samples, &mut samples, track.volume_db,
-                    track.pan, track.fx_rack.as_ref(), sample_rate);
+                Self::mix_track_into(
+                    &mut mixed.samples,
+                    &mut samples,
+                    track.volume_db,
+                    track.pan,
+                    track.fx_rack.as_ref(),
+                    sample_rate,
+                );
                 if let Some(callback) = on_progress_event {
                     callback(super::RenderProgressEvent::counted(
                         super::RenderStage::Rendering,
@@ -1045,10 +1102,17 @@ impl ProjectRenderer {
                 if let Some(callback) = on_progress {
                     let provider_status = match provider {
                         crate::voicebank::diffsinger::ExecutionProvider::Cpu => "CPU",
-                        crate::voicebank::diffsinger::ExecutionProvider::CoreMl => "CoreML com fallback CPU do ONNX Runtime",
+                        crate::voicebank::diffsinger::ExecutionProvider::CoreMl => {
+                            "CoreML com fallback CPU do ONNX Runtime"
+                        }
                     };
-                    callback((diff_index + 1) as f32 / diffsinger_track_indices.len() as f32,
-                        &format!("[DiffSinger][{}] síntese concluída; execução: {provider_status}", track.name));
+                    callback(
+                        (diff_index + 1) as f32 / diffsinger_track_indices.len() as f32,
+                        &format!(
+                            "[DiffSinger][{}] síntese concluída; execução: {provider_status}",
+                            track.name
+                        ),
+                    );
                 }
             }
 
@@ -1069,7 +1133,10 @@ impl ProjectRenderer {
                 TrackRenderer::apply_soft_limiter(&mut mixed.samples, target_peak);
             }
             if let Some(callback) = on_progress {
-                callback(1.0, "[Mixer] Renderização DiffSinger, KFV 2 e clássica concluída");
+                callback(
+                    1.0,
+                    "[Mixer] Renderização DiffSinger, KFV 2 e clássica concluída",
+                );
             }
             if let Some(callback) = on_progress_event {
                 callback(super::RenderProgressEvent::stage(
@@ -1114,6 +1181,8 @@ impl ProjectRenderer {
             track_name: String,
             volume_db: f64,
             pan: f64,
+            volume_automation: Vec<crate::project::model::UExpressionPoint>,
+            pan_automation: Vec<crate::project::model::UExpressionPoint>,
             fx_rack: Option<crate::audio::FxRackConfig>,
             mono: Result<Vec<f32>, String>,
         }
@@ -1180,6 +1249,8 @@ impl ProjectRenderer {
                     track_name: track.name.clone(),
                     volume_db: track.volume_db,
                     pan: track.pan,
+                    volume_automation: track.volume_automation.clone(),
+                    pan_automation: track.pan_automation.clone(),
                     fx_rack: track.fx_rack.clone(),
                     mono,
                 })
@@ -1234,6 +1305,8 @@ impl ProjectRenderer {
                     track_name: track.name.clone(),
                     volume_db: track.volume_db,
                     pan: track.pan,
+                    volume_automation: track.volume_automation.clone(),
+                    pan_automation: track.pan_automation.clone(),
                     fx_rack: track.fx_rack.clone(),
                     mono,
                 })
@@ -1277,11 +1350,14 @@ impl ProjectRenderer {
                     &format!("[{}] Renderização concluída", result.track_name),
                 );
             }
-            Self::mix_track_into(
+            Self::mix_track_into_automated(
                 &mut stereo,
                 result.mono.as_mut().expect("validated track result"),
                 result.volume_db,
                 result.pan,
+                &result.volume_automation,
+                &result.pan_automation,
+                start_ms,
                 result.fx_rack.as_ref(),
                 sample_rate,
             );
@@ -1660,6 +1736,11 @@ impl ProjectRenderer {
             for note in &part.notes {
                 let mut shifted = note.clone();
                 shifted.position_ms += part.position_ms;
+                if shifted.timbre.is_none() {
+                    if let Some(t) = part.timbre_at_ms(shifted.position_ms) {
+                        shifted.timbre = Some(t.to_string());
+                    }
+                }
                 raw_track_notes.push(shifted);
             }
         }
@@ -1684,6 +1765,69 @@ impl ProjectRenderer {
         }
 
         notes
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mix_track_into_automated(
+        stereo: &mut Vec<f32>,
+        mono: &mut [f32],
+        volume_db: f64,
+        pan: f64,
+        volume_automation: &[crate::project::model::UExpressionPoint],
+        pan_automation: &[crate::project::model::UExpressionPoint],
+        start_ms: f64,
+        fx_rack: Option<&crate::audio::FxRackConfig>,
+        sample_rate: u32,
+    ) {
+        if volume_automation.is_empty() && pan_automation.is_empty() {
+            Self::mix_track_into(stereo, mono, volume_db, pan, fx_rack, sample_rate);
+            return;
+        }
+        let temp_track = crate::project::model::UTrack {
+            volume_db,
+            pan,
+            volume_automation: volume_automation.to_vec(),
+            pan_automation: pan_automation.to_vec(),
+            ..Default::default()
+        };
+        let required_len = mono.len().saturating_mul(2);
+        if stereo.len() < required_len {
+            stereo.resize(required_len, 0.0);
+        }
+        let sr = sample_rate.max(1) as f64;
+        let accumulate_automated = |dst: &mut [f32], src: &[f32]| {
+            for (frame_idx, &sample) in src.iter().enumerate() {
+                let time_ms = start_ms + (frame_idx as f64 * 1_000.0) / sr;
+                let eff_vol = temp_track.volume_db_at_ms(time_ms);
+                let eff_pan = temp_track.pan_at_ms(time_ms).clamp(-1.0, 1.0) as f32;
+                let gain = 10.0f32.powf((eff_vol / 20.0) as f32);
+                let left_gain = gain * (1.0 - eff_pan.max(0.0));
+                let right_gain = gain * (1.0 + eff_pan.min(0.0));
+                dst[frame_idx * 2] += sample * left_gain;
+                dst[frame_idx * 2 + 1] += sample * right_gain;
+            }
+        };
+        if let Some(fx) = fx_rack {
+            if fx.master_enabled {
+                let tail_frames = (sample_rate as usize * 25) / 10;
+                let tail_samples = tail_frames * 2;
+                let mut track_stereo = vec![0.0; required_len + tail_samples];
+                accumulate_automated(&mut track_stereo[..required_len], mono);
+                let mut processor = crate::audio::FxRackProcessor::new(fx.clone(), sample_rate);
+                processor.process_interleaved(&mut track_stereo, sample_rate);
+                if stereo.len() < track_stereo.len() {
+                    stereo.resize(track_stereo.len(), 0.0);
+                }
+                accumulate_stereo_scaled(
+                    &mut stereo[..track_stereo.len()],
+                    &track_stereo,
+                    1.0,
+                    1.0,
+                );
+                return;
+            }
+        }
+        accumulate_automated(&mut stereo[..required_len], mono);
     }
 
     fn mix_track_into(

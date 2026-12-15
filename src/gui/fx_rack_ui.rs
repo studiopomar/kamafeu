@@ -3,7 +3,7 @@
 //! The audio contract stays in `FxRackConfig` and `FxRackProcessor`. This
 //! module owns only selection, presentation, SVG skins, and egui controls.
 
-use crate::audio::{FxRackConfig, ISO_31_BAND_FREQS, ISO_31_BAND_LABELS};
+use crate::audio::FxRackConfig;
 use crate::config::AppLanguage;
 use crate::gui::fx_rack_dialog::FxRackDialogState;
 use crate::gui::theme::ThemeConfig;
@@ -129,7 +129,9 @@ impl FxModule {
             Self::Chorus => include_bytes!("../../assets/fx/chorus.svg"),
             Self::AutoPan => include_bytes!("../../assets/fx/autopan.svg"),
             Self::Limiter => include_bytes!("../../assets/fx/limiter.svg"),
-            Self::Phaser | Self::Flanger | Self::Widener => include_bytes!("../../assets/fx/chorus.svg"),
+            Self::Phaser | Self::Flanger | Self::Widener => {
+                include_bytes!("../../assets/fx/chorus.svg")
+            }
         }
     }
 }
@@ -469,15 +471,36 @@ fn render_editor(
         }
         FxModule::Phaser => {
             module_header(ui, &mut config.phaser.enabled, "PHASER", theme);
-            knob_row(ui, theme, [("RATE", &mut config.phaser.rate_hz, 0.03..=8.0, " Hz"), ("DEPTH", &mut config.phaser.depth, 0.0..=1.0, ""), ("MIX", &mut config.phaser.mix, 0.0..=1.0, "")]);
+            knob_row(
+                ui,
+                theme,
+                [
+                    ("RATE", &mut config.phaser.rate_hz, 0.03..=8.0, " Hz"),
+                    ("DEPTH", &mut config.phaser.depth, 0.0..=1.0, ""),
+                    ("MIX", &mut config.phaser.mix, 0.0..=1.0, ""),
+                ],
+            );
         }
         FxModule::Flanger => {
             module_header(ui, &mut config.flanger.enabled, "FLANGER", theme);
-            knob_row(ui, theme, [("RATE", &mut config.flanger.rate_hz, 0.03..=8.0, " Hz"), ("DEPTH", &mut config.flanger.depth_ms, 0.1..=15.0, " ms"), ("FEEDBACK", &mut config.flanger.feedback, -0.9..=0.9, "")]);
+            knob_row(
+                ui,
+                theme,
+                [
+                    ("RATE", &mut config.flanger.rate_hz, 0.03..=8.0, " Hz"),
+                    ("DEPTH", &mut config.flanger.depth_ms, 0.1..=15.0, " ms"),
+                    ("FEEDBACK", &mut config.flanger.feedback, -0.9..=0.9, ""),
+                ],
+            );
             ui.add(egui::Slider::new(&mut config.flanger.mix, 0.0..=1.0).text("MIX"));
         }
         FxModule::Widener => {
-            module_header(ui, &mut config.stereo_widener.enabled, "STEREO WIDENER", theme);
+            module_header(
+                ui,
+                &mut config.stereo_widener.enabled,
+                "STEREO WIDENER",
+                theme,
+            );
             ui.add(egui::Slider::new(&mut config.stereo_widener.width, 0.0..=2.0).text("WIDTH"));
         }
     });
@@ -490,43 +513,13 @@ fn render_eq(ui: &mut egui::Ui, lang: AppLanguage, theme: &ThemeConfig, config: 
             config.eq.gains = [0.0; 31];
         }
         ui.label(
-            RichText::new("-12 dB   0   +12 dB")
+            RichText::new(lang.tr("Frequência × ganho", "Frequency × gain"))
                 .monospace()
                 .size(9.0)
                 .color(theme.text_muted_c32()),
         );
     });
-    egui::ScrollArea::horizontal()
-        .id_salt("fx_eq_bands")
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for index in 0..31 {
-                    ui.vertical(|ui| {
-                        let value = &mut config.eq.gains[index];
-                        ui.label(
-                            RichText::new(format!("{:+.1}", *value))
-                                .monospace()
-                                .size(8.0)
-                                .color(theme.accent_c32()),
-                        );
-                        ui.add(
-                            egui::Slider::new(value, -12.0..=12.0)
-                                .vertical()
-                                .show_value(false)
-                                .text(""),
-                        );
-                        ui.label(
-                            RichText::new(ISO_31_BAND_LABELS[index])
-                                .monospace()
-                                .size(8.0)
-                                .color(theme.text_muted_c32()),
-                        )
-                        .on_hover_text(format!("{} Hz", ISO_31_BAND_FREQS[index]));
-                    });
-                }
-            });
-        });
+    crate::gui::fx_eq_graph::draw_eq_graph(ui, &mut config.eq.gains, theme, 220.0);
 }
 
 fn module_header(ui: &mut egui::Ui, enabled: &mut bool, title: &str, theme: &ThemeConfig) {

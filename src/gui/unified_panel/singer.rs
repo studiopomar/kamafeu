@@ -6,6 +6,7 @@ pub(super) fn draw(
     lang: crate::config::AppLanguage,
     voicebank: Option<&Voicebank>,
     active_native_singer: Option<&crate::oto::SingerInfo>,
+    active_track_info: Option<(usize, &str, [u8; 3])>,
     recent_voicebanks: &[PathBuf],
     singers_list: &[crate::oto::SingerInfo],
     singer_search_query: &mut String,
@@ -34,6 +35,7 @@ pub(super) fn draw(
         .unwrap_or('V')
         .to_uppercase()
         .to_string();
+    let _ = active_track_info;
 
     {
         // --- CARD DO CANTOR ATIVO ---
@@ -248,239 +250,221 @@ pub(super) fn draw(
 
         ui.add_space(8.0);
 
-        // --- LISTA RÁPIDA DE CANTORES ---
-        Frame::none()
-            .fill(theme.elevated_surface_c32())
-            .rounding(theme.ui_rounding())
-            .stroke(theme.card_stroke())
-            .inner_margin(egui::Margin::same(8.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} ({})",
-                            lang.tr("Biblioteca", "Library"),
-                            singers_list.len()
-                        ))
-                        .strong()
-                        .size(11.5)
-                        .color(theme.accent_c32()),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button(lang.tr("Recarregar", "Reload"))
-                            .on_hover_text(
-                                lang.tr("Recarregar lista de cantores", "Reload singers list"),
-                            )
-                            .clicked()
-                        {
-                            on_reload_singers();
-                        }
-                    });
-                });
-
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(singer_search_query)
-                            .hint_text(lang.tr("Buscar cantor...", "Search singer..."))
-                            .desired_width(ui.available_width()),
-                    );
-                });
-
-                let query_lower = singer_search_query.to_lowercase();
-                let filtered_singers: Vec<_> = singers_list
-                    .iter()
-                    .filter(|s| {
-                        query_lower.is_empty()
-                            || s.name.to_lowercase().contains(&query_lower)
-                            || s.author.to_lowercase().contains(&query_lower)
-                    })
-                    .collect();
-
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("singers_quick_list_scroll")
-                    .max_height(130.0)
-                    .show(ui, |ui| {
-                        if filtered_singers.is_empty() {
-                            ui.label(
-                                RichText::new(
-                                    lang.tr("Nenhum cantor encontrado.", "No singers found."),
-                                )
-                                .size(9.5)
-                                .italics()
-                                .color(theme.text_muted_c32()),
-                            );
-                        } else {
-                            for singer in filtered_singers {
-                                let is_current = active_native_singer
-                                    .is_some_and(|active| {
-                                        active.path == singer.path
-                                            || std::fs::canonicalize(&active.path).ok()
-                                                == std::fs::canonicalize(&singer.path).ok()
-                                    })
-                                    || (active_native_singer.is_none()
-                                        && voicebank.is_some_and(|v| {
-                                            v.root_path == singer.path
-                                                || std::fs::canonicalize(&v.root_path).ok()
-                                                    == std::fs::canonicalize(&singer.path).ok()
-                                        }));
-                                let item_bg = if is_current {
-                                    theme.accent_c32().linear_multiply(0.2)
-                                } else {
-                                    theme.bg_header_c32()
-                                };
-
-                                Frame::none()
-                                    .fill(item_bg)
-                                    .rounding(Rounding::same(4.0))
-                                    .stroke(if is_current {
-                                        theme.active_border_stroke()
-                                    } else {
-                                        Stroke::NONE
-                                    })
-                                    .inner_margin(egui::Margin::symmetric(6.0, 4.0))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let (avatar_rect, _) = ui.allocate_exact_size(
-                                                Vec2::splat(28.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            let painter = ui.painter_at(avatar_rect);
-                                            painter.rect_filled(
-                                                avatar_rect,
-                                                Rounding::same(4.0),
-                                                theme.bg_header_c32(),
-                                            );
-                                            let mut loaded_image = false;
-                                            if let Some(ref image_path) = singer.image_path {
-                                                if let Some(texture) =
-                                                    crate::gui::image_cache::texture_for_path(
-                                                        ui.ctx(),
-                                                        image_path,
-                                                    )
-                                                {
-                                                    painter.image(
-                                                        texture.id(),
-                                                        avatar_rect,
-                                                        egui::Rect::from_min_max(
-                                                            Pos2::ZERO,
-                                                            Pos2::new(1.0, 1.0),
-                                                        ),
-                                                        ui.visuals().text_color(),
-                                                    );
-                                                    loaded_image = true;
-                                                }
-                                            }
-                                            if !loaded_image {
-                                                let initial =
-                                                    singer.name.chars().next().unwrap_or('V');
-                                                painter.text(
-                                                    avatar_rect.center(),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    initial.to_string(),
-                                                    egui::FontId::proportional(11.0),
-                                                    theme.accent_c32(),
-                                                );
-                                            }
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new(&singer.name)
-                                                        .strong()
-                                                        .size(10.5)
-                                                        .color(if is_current {
-                                                            theme.accent_c32()
-                                                        } else {
-                                                            theme.text_primary_c32()
-                                                        }),
-                                                );
-                                                if !singer.author.is_empty() {
-                                                    ui.label(
-                                                        RichText::new(&singer.author)
-                                                            .size(8.5)
-                                                            .color(theme.text_muted_c32()),
-                                                    );
-                                                }
-                                            });
-
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if !is_current && singer.selectable {
-                                                        if ui
-                                                            .small_button(lang.tr("Usar", "Use"))
-                                                            .clicked()
-                                                        {
-                                                            on_load_vb(Some(singer.path.clone()));
-                                                        }
-                                                    } else if is_current {
-                                                        ui.label(
-                                                            RichText::new("[OK]")
-                                                                .strong()
-                                                                .size(11.0)
-                                                                .color(theme.accent_c32()),
-                                                        );
-                                                    } else {
-                                                        ui.add_enabled(
-                                                            false,
-                                                            egui::Button::new(
-                                                                lang.tr(
-                                                                    "Indisponível",
-                                                                    "Unavailable",
-                                                                ),
-                                                            ),
-                                                        )
-                                                        .on_hover_text(
-                                                            singer.diagnostic.as_deref().unwrap_or(
-                                                                "Banco sem suporte de render",
-                                                            ),
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        });
-                                    });
-                                ui.add_space(2.0);
-                            }
-                        }
-                    });
-
-                ui.add_space(4.0);
-                egui::CollapsingHeader::new(
-                    RichText::new(lang.tr("Pastas de Cantores", "Singers Folders"))
-                        .size(9.5)
-                        .color(theme.text_muted_c32()),
-                )
-                .show(ui, |ui| {
-                    if ui
-                        .button(
-                            RichText::new(lang.tr("+ Adicionar Pasta...", "+ Add Folder..."))
-                                .size(9.5),
-                        )
-                        .clicked()
-                    {
-                        on_add_singers_dir();
-                    }
-                    let mut to_remove = None;
-                    for (p_idx, p) in singers_paths.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("• {}", p.display()))
-                                    .size(8.5)
-                                    .color(theme.text_muted_c32()),
-                            );
-                            if ui.small_button("X").clicked() {
-                                to_remove = Some(p_idx);
-                            }
-                        });
-                    }
-                    if let Some(idx) = to_remove {
-                        singers_paths.remove(idx);
-                        on_reload_singers();
-                    }
-                });
+        // --- LISTA RÁPIDA DE CANTORES (recolhível para não poluir o inspetor) ---
+        egui::CollapsingHeader::new(
+            RichText::new(format!(
+                "{} ({})",
+                lang.tr("Biblioteca de cantores", "Singer library"),
+                singers_list.len()
+            ))
+            .strong()
+            .size(10.5)
+            .color(theme.text_primary_c32()),
+        )
+        .id_salt("singer_library_collapsible")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(singer_search_query)
+                        .hint_text(lang.tr("Buscar cantor...", "Search singer..."))
+                        .desired_width((ui.available_width() - 72.0).max(80.0)),
+                );
+                if ui
+                    .small_button(lang.tr("Recarregar", "Reload"))
+                    .on_hover_text(lang.tr("Recarregar lista de cantores", "Reload singers list"))
+                    .clicked()
+                {
+                    on_reload_singers();
+                }
             });
+
+            let query_lower = singer_search_query.to_lowercase();
+            let filtered_singers: Vec<_> = singers_list
+                .iter()
+                .filter(|s| {
+                    query_lower.is_empty()
+                        || s.name.to_lowercase().contains(&query_lower)
+                        || s.author.to_lowercase().contains(&query_lower)
+                })
+                .collect();
+
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .id_salt("singers_quick_list_scroll")
+                .max_height(130.0)
+                .show(ui, |ui| {
+                    if filtered_singers.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                lang.tr("Nenhum cantor encontrado.", "No singers found."),
+                            )
+                            .size(9.5)
+                            .italics()
+                            .color(theme.text_muted_c32()),
+                        );
+                    } else {
+                        for singer in filtered_singers {
+                            let is_current = active_native_singer.is_some_and(|active| {
+                                active.path == singer.path
+                                    || std::fs::canonicalize(&active.path).ok()
+                                        == std::fs::canonicalize(&singer.path).ok()
+                            }) || (active_native_singer.is_none()
+                                && voicebank.is_some_and(|v| {
+                                    v.root_path == singer.path
+                                        || std::fs::canonicalize(&v.root_path).ok()
+                                            == std::fs::canonicalize(&singer.path).ok()
+                                }));
+                            let item_bg = if is_current {
+                                theme.accent_c32().linear_multiply(0.2)
+                            } else {
+                                theme.bg_header_c32()
+                            };
+
+                            Frame::none()
+                                .fill(item_bg)
+                                .rounding(Rounding::same(4.0))
+                                .stroke(if is_current {
+                                    theme.active_border_stroke()
+                                } else {
+                                    Stroke::NONE
+                                })
+                                .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (avatar_rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(28.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        let painter = ui.painter_at(avatar_rect);
+                                        painter.rect_filled(
+                                            avatar_rect,
+                                            Rounding::same(4.0),
+                                            theme.bg_header_c32(),
+                                        );
+                                        let mut loaded_image = false;
+                                        if let Some(ref image_path) = singer.image_path {
+                                            if let Some(texture) =
+                                                crate::gui::image_cache::texture_for_path(
+                                                    ui.ctx(),
+                                                    image_path,
+                                                )
+                                            {
+                                                painter.image(
+                                                    texture.id(),
+                                                    avatar_rect,
+                                                    egui::Rect::from_min_max(
+                                                        Pos2::ZERO,
+                                                        Pos2::new(1.0, 1.0),
+                                                    ),
+                                                    ui.visuals().text_color(),
+                                                );
+                                                loaded_image = true;
+                                            }
+                                        }
+                                        if !loaded_image {
+                                            let initial = singer.name.chars().next().unwrap_or('V');
+                                            painter.text(
+                                                avatar_rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                initial.to_string(),
+                                                egui::FontId::proportional(11.0),
+                                                theme.accent_c32(),
+                                            );
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(&singer.name)
+                                                    .strong()
+                                                    .size(10.5)
+                                                    .color(if is_current {
+                                                        theme.accent_c32()
+                                                    } else {
+                                                        theme.text_primary_c32()
+                                                    }),
+                                            );
+                                            if !singer.author.is_empty() {
+                                                ui.label(
+                                                    RichText::new(&singer.author)
+                                                        .size(8.5)
+                                                        .color(theme.text_muted_c32()),
+                                                );
+                                            }
+                                        });
+
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if !is_current && singer.selectable {
+                                                    if ui
+                                                        .small_button(lang.tr("Usar", "Use"))
+                                                        .clicked()
+                                                    {
+                                                        on_load_vb(Some(singer.path.clone()));
+                                                    }
+                                                } else if is_current {
+                                                    ui.label(
+                                                        RichText::new("[OK]")
+                                                            .strong()
+                                                            .size(11.0)
+                                                            .color(theme.accent_c32()),
+                                                    );
+                                                } else {
+                                                    ui.add_enabled(
+                                                        false,
+                                                        egui::Button::new(
+                                                            lang.tr("Indisponível", "Unavailable"),
+                                                        ),
+                                                    )
+                                                    .on_hover_text(
+                                                        singer.diagnostic.as_deref().unwrap_or(
+                                                            "Banco sem suporte de render",
+                                                        ),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(2.0);
+                        }
+                    }
+                });
+
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(
+                RichText::new(lang.tr("Pastas de Cantores", "Singers Folders"))
+                    .size(9.5)
+                    .color(theme.text_muted_c32()),
+            )
+            .show(ui, |ui| {
+                if ui
+                    .button(
+                        RichText::new(lang.tr("+ Adicionar Pasta...", "+ Add Folder...")).size(9.5),
+                    )
+                    .clicked()
+                {
+                    on_add_singers_dir();
+                }
+                let mut to_remove = None;
+                for (p_idx, p) in singers_paths.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("• {}", p.display()))
+                                .size(8.5)
+                                .color(theme.text_muted_c32()),
+                        );
+                        if ui.small_button("X").clicked() {
+                            to_remove = Some(p_idx);
+                        }
+                    });
+                }
+                if let Some(idx) = to_remove {
+                    singers_paths.remove(idx);
+                    on_reload_singers();
+                }
+            });
+        });
 
         ui.add_space(8.0);
 

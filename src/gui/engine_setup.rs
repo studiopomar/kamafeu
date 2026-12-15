@@ -152,9 +152,19 @@ impl KamafeuStudioApp {
                     .or_else(|| profile.find_executable());
                 if let Some(path) = exe {
                     return Box::new(ExternalResamplerDriver::for_known(profile, Some(path)));
-                } else {
-                    return Box::new(crate::dsp::catalina::CatalinaResamplerDriver::new());
                 }
+                return Box::new(ExternalResamplerDriver::for_known(profile, None));
+            }
+
+            if self
+                .selected_resampler
+                .to_ascii_lowercase()
+                .contains("neural")
+            {
+                return Box::new(ExternalResamplerDriver::for_known(
+                    KnownResampler::TainahNeural,
+                    self.custom_resampler_path.clone(),
+                ));
             }
 
             if crate::drivers::is_native_world_resampler_label(&self.selected_resampler) {

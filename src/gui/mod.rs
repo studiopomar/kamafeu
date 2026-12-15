@@ -14,9 +14,10 @@ mod engine_install;
 mod engine_setup;
 pub mod fonts;
 mod format_actions;
+pub mod frame_telemetry;
+pub(crate) mod fx_eq_graph;
 pub mod fx_rack_dialog;
 pub(super) mod fx_rack_ui;
-pub(crate) mod visual_fx;
 pub mod history;
 pub mod humanize_dialog;
 pub mod i18n;
@@ -42,6 +43,7 @@ pub mod theme_editor_dialog;
 pub mod toolbar;
 pub mod types;
 pub mod unified_panel;
+pub(crate) mod visual_fx;
 mod voicebank_actions;
 pub mod window_icon;
 mod workspace;
@@ -188,11 +190,12 @@ pub struct KamafeuStudioApp {
     active_track_index: usize,
     config: KamafeuConfig,
     singers_list: Vec<crate::oto::SingerInfo>,
+    pub(crate) voicebank_cache:
+        std::collections::HashMap<std::path::PathBuf, crate::oto::Voicebank>,
+    pub(crate) last_synced_track_signature: Option<(usize, Option<String>, String)>,
     singer_search_query: String,
     singers_gallery_window_open: bool,
     discord_rpc: crate::discord_rpc::DiscordRpcManager,
-    copaiba_app: crate::copaiba::gui::CopaibaToolkitApp,
-    copaiba_window_open: bool,
     pub packages_window_open: bool,
     pub packages_target_os: usize,
     pub packages_search: String,
@@ -212,6 +215,10 @@ pub struct KamafeuStudioApp {
     pub autopitch_window_open: bool,
     pub autopitch_options: crate::dsp::AutoPitchOptions,
     pub autopitch_scope: crate::dsp::AutoPitchScope,
+    pub autopitch_onnx_model_path: Option<std::path::PathBuf>,
+    pub autopitch_onnx_vocab_path: Option<std::path::PathBuf>,
+    pub utau_guide_window_open: bool,
+    pub utau_guide_options: crate::oto::UtauGuideOptions,
     pub batch_lyrics_open: bool,
     pub batch_lyrics_buffer: String,
     last_window_title: String,
@@ -249,6 +256,7 @@ pub struct KamafeuStudioApp {
     /// deferred until that gesture ends so rendering never starves the UI.
     fx_preview_refresh_pending: bool,
     frame_time_ema_ms: f32,
+    pub(crate) frame_telemetry: frame_telemetry::FrameTelemetryCollector,
     last_frame_instant: Instant,
     pub is_dirty: bool,
     /// Intercepts the OS close request until the user explicitly saves,
@@ -274,6 +282,7 @@ pub(crate) enum SnapshotRestoreKind {
     Audio,
     Markers,
     Sections,
+    MarkersAndSections,
 }
 
 impl Drop for KamafeuStudioApp {

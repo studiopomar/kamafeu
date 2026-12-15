@@ -23,6 +23,8 @@ pub struct ProjectDiff {
     pub changed_wave_part_indices: Vec<usize>,
     pub changed_marker_indices: Vec<usize>,
     pub changed_section_indices: Vec<usize>,
+    pub markers_differ: bool,
+    pub sections_differ: bool,
 }
 
 impl ProjectDiff {
@@ -123,6 +125,8 @@ impl ProjectDiff {
                 .enumerate()
                 .filter_map(|(index, (left, right))| (left != right).then_some(index))
                 .collect(),
+            markers_differ: before.markers != after.markers,
+            sections_differ: before.sections != after.sections,
         }
     }
 
@@ -189,6 +193,10 @@ pub fn restore_marker_indices(
     indices: &[usize],
 ) -> Result<UProject, String> {
     let mut restored = current.clone();
+    if indices.is_empty() && current.markers != source.markers {
+        restored.markers = source.markers.clone();
+        return Ok(restored);
+    }
     for &index in indices {
         let Some(destination) = restored.markers.get_mut(index) else {
             return Err(format!("índice de marcador fora do projeto atual: {index}"));
@@ -207,6 +215,10 @@ pub fn restore_section_indices(
     indices: &[usize],
 ) -> Result<UProject, String> {
     let mut restored = current.clone();
+    if indices.is_empty() && current.sections != source.sections {
+        restored.sections = source.sections.clone();
+        return Ok(restored);
+    }
     for &index in indices {
         let Some(destination) = restored.sections.get_mut(index) else {
             return Err(format!("índice de seção fora do projeto atual: {index}"));
@@ -216,6 +228,18 @@ pub fn restore_section_indices(
         };
         *destination = origin.clone();
     }
+    Ok(restored)
+}
+
+/// Restores all arrangement markers and sections from `source` into `current`
+/// while preserving notes, audio parts, tracks, and render settings.
+pub fn restore_markers_and_sections(
+    current: &UProject,
+    source: &UProject,
+) -> Result<UProject, String> {
+    let mut restored = current.clone();
+    restored.markers = source.markers.clone();
+    restored.sections = source.sections.clone();
     Ok(restored)
 }
 
@@ -309,5 +333,12 @@ mod tests {
         assert_eq!(restored.sections[0].name, "snapshot");
         assert!(restored.parts[0].notes.is_empty());
         assert_eq!(current.markers[0].name, "current");
+
+        source
+            .markers
+            .push(crate::project::model::UProjectMarker::new("extra", 200.0));
+        let both = restore_markers_and_sections(&current, &source).expect("both restore");
+        assert_eq!(both.markers.len(), 2);
+        assert_eq!(both.markers[1].name, "extra");
     }
 }

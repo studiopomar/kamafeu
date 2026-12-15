@@ -16,6 +16,7 @@ impl KamafeuStudioApp {
                     .with_inner_size([680.0, 460.0])
                     .with_min_inner_size([500.0, 340.0]),
                 |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
 

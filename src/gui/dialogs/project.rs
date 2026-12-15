@@ -17,6 +17,7 @@ impl KamafeuStudioApp {
                 .with_inner_size([540.0, 480.0])
                 .with_min_inner_size([420.0, 360.0]),
             |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.heading(

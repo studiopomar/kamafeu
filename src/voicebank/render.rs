@@ -112,6 +112,82 @@ pub fn render_phrase_world_cancellable(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendComparisonReport {
+    pub sola: RenderedPhrase,
+    pub world: RenderedPhrase,
+    pub duration_diff_ms: f64,
+    pub rms_delta_db: f32,
+    pub peak_delta_db: f32,
+    pub world_fallback_count: usize,
+    pub summary: String,
+}
+
+/// Render the same `PhrasePlan` with both SOLA and Tainah (WORLD) to compare
+/// acoustic level, duration, and per-unit fallback diagnostics.
+pub fn compare_phrase_backends(
+    bank: &NativeBank,
+    plan: &PhrasePlan,
+    output_sample_rate: u32,
+) -> Result<BackendComparisonReport, String> {
+    let sola = render_phrase_sola(bank, plan, output_sample_rate)?;
+    let world = render_phrase_world(bank, plan, output_sample_rate)?;
+    let sola_dur_ms = sola.samples.len() as f64 * 1_000.0 / output_sample_rate.max(1) as f64;
+    let world_dur_ms = world.samples.len() as f64 * 1_000.0 / output_sample_rate.max(1) as f64;
+    let duration_diff_ms = (world_dur_ms - sola_dur_ms).abs();
+
+    let rms_of = |samples: &[f32]| -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum_sq: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+        (sum_sq / samples.len() as f64).sqrt() as f32
+    };
+    let peak_of = |samples: &[f32]| -> f32 {
+        samples
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+    };
+    let to_db = |ratio: f32| -> f32 {
+        if ratio <= 1e-6 {
+            0.0
+        } else {
+            20.0 * ratio.log10()
+        }
+    };
+
+    let sola_rms = rms_of(&sola.samples).max(1e-6);
+    let world_rms = rms_of(&world.samples).max(1e-6);
+    let sola_peak = peak_of(&sola.samples).max(1e-6);
+    let world_peak = peak_of(&world.samples).max(1e-6);
+    let rms_delta_db = to_db(world_rms / sola_rms);
+    let peak_delta_db = to_db(world_peak / sola_peak);
+    let world_fallback_count = world
+        .units
+        .iter()
+        .filter(|u| !u.fallback_reasons.is_empty())
+        .count();
+
+    let summary = format!(
+        "SOLA vs WORLD · ΔRMS {:+.2} dB · ΔPeak {:+.2} dB · ΔDur {:.2} ms · {} unidades ({} fallbacks WORLD)",
+        rms_delta_db,
+        peak_delta_db,
+        duration_diff_ms,
+        world.units.len(),
+        world_fallback_count
+    );
+
+    Ok(BackendComparisonReport {
+        sola,
+        world,
+        duration_diff_ms,
+        rms_delta_db,
+        peak_delta_db,
+        world_fallback_count,
+        summary,
+    })
+}
+
 fn render_phrase_preview_cancellable(
     bank: &NativeBank,
     plan: &PhrasePlan,

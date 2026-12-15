@@ -33,7 +33,10 @@ impl KamafeuStudioApp {
         self.project.render_state = Some(Default::default());
         self.is_dirty = true;
 
+        self.voicebank_cache
+            .insert(voicebank.root_path.clone(), voicebank.clone());
         self.voicebank = Some(voicebank);
+        self.last_synced_track_signature = None;
         self.restore_render_profile_for_active_context();
         self.piano_roll_state.phoneme_cache_hash = 0;
         self.piano_roll_state.phoneme_cache.clear();
@@ -42,15 +45,21 @@ impl KamafeuStudioApp {
     }
 
     pub(crate) fn activate_singer_path(&mut self, path: &std::path::Path) {
+        self.last_synced_track_signature = None;
         let is_diffsinger = path.join("character.yaml").is_file()
-            && (path.join("dsconfig.yaml").is_file() || path.join("configs/dsconfig.yaml").is_file());
+            && (path.join("dsconfig.yaml").is_file()
+                || path.join("configs/dsconfig.yaml").is_file());
 
         let is_native_kfv2 = path.join("cantor.toml").is_file()
             || (path.join("kamafeu_voicebank.json").is_file() && {
                 std::fs::read_to_string(path.join("kamafeu_voicebank.json"))
                     .ok()
                     .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
-                    .and_then(|h| h.get("format").and_then(|v| v.as_str()).map(|s| s == "kamafeu.voicebank"))
+                    .and_then(|h| {
+                        h.get("format")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s == "kamafeu.voicebank")
+                    })
                     .unwrap_or(false)
             });
 
@@ -69,11 +78,12 @@ impl KamafeuStudioApp {
                             .or_else(|| bank.language_ids.contains_key("en").then(|| "en".into()))
                             .or_else(|| bank.languages.first().cloned());
                         track.diffsinger_speaker = bank.speakers.first().cloned();
-                        track.diffsinger_phonemizer = Some(if bank.language_ids.contains_key("pt") {
-                            crate::voicebank::diffsinger::DiffSingerPhonemizer::BrapaPhonetic
-                        } else {
-                            crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic
-                        });
+                        track.diffsinger_phonemizer =
+                            Some(if bank.language_ids.contains_key("pt") {
+                                crate::voicebank::diffsinger::DiffSingerPhonemizer::BrapaPhonetic
+                            } else {
+                                crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic
+                            });
                         track.diffsinger_provider =
                             Some(crate::voicebank::diffsinger::ExecutionProvider::Cpu);
                     }
@@ -208,7 +218,7 @@ impl KamafeuStudioApp {
     }
 
     pub(super) fn refresh_voicebank_oto(&mut self) {
-        if self.last_voicebank_oto_check.elapsed() < std::time::Duration::from_millis(350) {
+        if self.last_voicebank_oto_check.elapsed() < std::time::Duration::from_millis(1500) {
             return;
         }
         self.last_voicebank_oto_check = Instant::now();
@@ -248,88 +258,208 @@ impl KamafeuStudioApp {
         }
     }
 
-    pub(super) fn open_copaiba_for_alias(&mut self, requested_alias: &str, pitch: &str) {
-        if requested_alias.trim().is_empty() || requested_alias.trim() == "+" {
-            return;
+    pub(crate) fn find_singer_path_by_name(&self, name: &str) -> Option<std::path::PathBuf> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
         }
-        if self
-            .project
-            .tracks
-            .get(self.active_track_index)
-            .and_then(|track| track.native_voicebank.as_ref())
-            .is_some()
+        // 1. Exact match in singers_list
+        if let Some(s) = self
+            .singers_list
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(trimmed))
         {
-            self.open_kamuse_for_active_native_bank();
-            return;
+            return Some(s.path.clone());
         }
-        let Some(voicebank) = self.voicebank.as_ref() else {
-            self.transport_state.status_message =
-                "Carregue um voicebank para editar o oto.ini.".to_string();
-            return;
-        };
-        let alias = voicebank
-            .entries
-            .keys()
-            .find(|alias| alias.trim().eq_ignore_ascii_case(requested_alias.trim()))
-            .cloned()
-            .or_else(|| {
-                voicebank
-                    .find_entry(requested_alias, pitch)
-                    .map(|entry| entry.alias.clone())
-            })
-            .unwrap_or_else(|| requested_alias.trim().to_string());
-        // Use the embedded Copaiba editor so the selected phoneme, its WAV and
-        // all oto.ini timing fields are immediately editable. The external NEO
-        // launcher remains available to callers that explicitly need it.
-        self.copaiba_app
-            .open_alias(voicebank.root_path.clone(), &alias);
-        self.copaiba_window_open = true;
-        self.transport_state.status_message =
-            format!("Copaiba aberto no alias {alias}; ajuste os parâmetros e clique em Salvar.");
+        // 2. Folder name match in singers_list
+        if let Some(s) = self.singers_list.iter().find(|s| {
+            s.path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case(trimmed))
+                .unwrap_or(false)
+        }) {
+            return Some(s.path.clone());
+        }
+        // 3. Substring match in singers_list
+        if let Some(s) = self.singers_list.iter().find(|s| {
+            s.name.to_lowercase().contains(&trimmed.to_lowercase())
+                || trimmed.to_lowercase().contains(&s.name.to_lowercase())
+        }) {
+            return Some(s.path.clone());
+        }
+        // 4. Recent voicebanks
+        for p in &self.config.recent_voicebanks {
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case(trimmed))
+                .unwrap_or(false)
+            {
+                return Some(p.clone());
+            }
+        }
+        // 5. Singer scan paths subdirectories
+        for dir in &self.config.singers_paths {
+            let candidate = dir.join(trimmed);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+        None
     }
 
-    fn open_kamuse_for_active_native_bank(&mut self) {
-        let path = self
-            .project
-            .tracks
-            .get(self.active_track_index)
-            .and_then(|track| track.native_voicebank.as_ref())
-            .and_then(|reference| reference.source_path_hint.as_deref())
-            .map(std::path::PathBuf::from);
-        let Some(path) = path else {
-            self.transport_state.status_message =
-                "A faixa ativa não tem um caminho de origem para o banco nativo.".into();
+    pub(crate) fn sync_active_track_voicebank(&mut self) {
+        if self.project.tracks.is_empty() {
             return;
-        };
-        match crate::copaiba::kamuse::KamuseProject::load(&path) {
-            Ok(project) => {
-                let name = project.cantor.nome.clone();
-                let source = project
-                    .cantor
-                    .tons
-                    .first()
-                    .and_then(|tone| tone.gravacoes.first())
-                    .map(|recording| recording.arquivo.clone())
-                    .unwrap_or_else(|| "sem gravação".into());
-                self.copaiba_app.activate_kamuse_project(project);
-                self.copaiba_window_open = true;
-                self.transport_state.status_message =
-                    format!("KAMUSE abriu {name} · fonte selecionada: {source}");
-            }
-            Err(error) => {
-                self.transport_state.status_message =
-                    format!("Não foi possível abrir o banco no KAMUSE: {error}");
+        }
+        if self.active_track_index >= self.project.tracks.len() {
+            self.active_track_index = self.project.tracks.len() - 1;
+        }
+        let active_idx = self.active_track_index;
+
+        let initial_sig = (
+            active_idx,
+            self.project.tracks[active_idx].voicebank_path.clone(),
+            self.project.tracks[active_idx].singer.clone(),
+        );
+        if self.last_synced_track_signature.as_ref() == Some(&initial_sig) {
+            return;
+        }
+
+        // Auto-resolve missing voicebank_path on track if singer name is present
+        if self.project.tracks[active_idx].voicebank_path.is_none()
+            && !self.project.tracks[active_idx].singer.is_empty()
+        {
+            if let Some(found_path) =
+                self.find_singer_path_by_name(&self.project.tracks[active_idx].singer)
+            {
+                self.project.tracks[active_idx].voicebank_path =
+                    Some(found_path.display().to_string());
             }
         }
+
+        let track = &self.project.tracks[active_idx];
+        let track_singer = track.singer.clone();
+        let track_path = track
+            .voicebank_path
+            .as_deref()
+            .map(std::path::PathBuf::from);
+
+        let Some(path) = track_path else {
+            self.last_synced_track_signature = Some((
+                active_idx,
+                self.project.tracks[active_idx].voicebank_path.clone(),
+                self.project.tracks[active_idx].singer.clone(),
+            ));
+            return;
+        };
+
+        let is_diffsinger = path.join("character.yaml").is_file()
+            && (path.join("dsconfig.yaml").is_file()
+                || path.join("configs/dsconfig.yaml").is_file());
+
+        let is_native_kfv2 = path.join("cantor.toml").is_file()
+            || (path.join("kamafeu_voicebank.json").is_file() && {
+                std::fs::read_to_string(path.join("kamafeu_voicebank.json"))
+                    .ok()
+                    .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+                    .and_then(|h| {
+                        h.get("format")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s == "kamafeu.voicebank")
+                    })
+                    .unwrap_or(false)
+            });
+
+        if is_diffsinger || is_native_kfv2 {
+            if self.voicebank.is_some()
+                || self.transport_state.voicebank_path.as_deref() != Some(&path)
+            {
+                self.voicebank = None;
+                self.transport_state.voicebank_name = if !track_singer.is_empty() {
+                    track_singer
+                } else {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("DiffSinger")
+                        .to_string()
+                };
+                self.transport_state.voicebank_path = Some(path.clone());
+                self.project.voicebank = Some(self.transport_state.voicebank_name.clone());
+                self.project.voicebank_path = Some(path.display().to_string());
+                self.piano_roll_state.phoneme_cache_hash = 0;
+                self.piano_roll_state.phoneme_cache.clear();
+                self.piano_roll_state.note_phonemes_cache.clear();
+            }
+            self.last_synced_track_signature = Some((
+                active_idx,
+                self.project.tracks[active_idx].voicebank_path.clone(),
+                self.project.tracks[active_idx].singer.clone(),
+            ));
+            return;
+        }
+
+        // Classic UTAU voicebank
+        let already_active = self.voicebank.as_ref().is_some_and(|vb| {
+            vb.root_path == path
+                || std::fs::canonicalize(&vb.root_path).ok() == std::fs::canonicalize(&path).ok()
+        });
+
+        if !already_active {
+            let loaded = if let Some(cached) = self.voicebank_cache.get(&path) {
+                Some(cached.clone())
+            } else if path.is_dir()
+                || (path.is_file() && path.extension().is_some_and(|e| e == "kfv"))
+            {
+                match crate::oto::Voicebank::new(&path) {
+                    Ok(vb) => {
+                        self.voicebank_cache.insert(path.clone(), vb.clone());
+                        Some(vb)
+                    }
+                    Err(err) => {
+                        crate::terminal_log::warn(
+                            "SYNC",
+                            format!("Could not load track voicebank {:?}: {}", path, err),
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            if let Some(vb) = loaded {
+                self.transport_state.voicebank_name = vb.name.clone();
+                self.transport_state.voicebank_path = Some(vb.root_path.clone());
+                self.project.voicebank = Some(vb.name.clone());
+                self.project.voicebank_path = Some(vb.root_path.display().to_string());
+                self.voicebank = Some(vb);
+                self.piano_roll_state.phoneme_cache_hash = 0;
+                self.piano_roll_state.phoneme_cache.clear();
+                self.piano_roll_state.note_phonemes_cache.clear();
+            }
+        }
+
+        if let Some(track) = self.project.tracks.get(active_idx) {
+            if let Some(mode) = track.phonemizer {
+                self.vocal_mode_params.phonemizer_mode = mode;
+            }
+        }
+
+        self.last_synced_track_signature = Some((
+            active_idx,
+            self.project.tracks[active_idx].voicebank_path.clone(),
+            self.project.tracks[active_idx].singer.clone(),
+        ));
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
-    fn test_app() -> KamafeuStudioApp {
+    pub(crate) fn test_app() -> KamafeuStudioApp {
         let mut config = crate::config::KamafeuConfig::default();
         config.singers_paths.clear();
         let mut project = crate::project::model::UProject::default();
@@ -391,11 +521,11 @@ mod tests {
             active_track_index: 0,
             config,
             singers_list: Vec::new(),
+            voicebank_cache: std::collections::HashMap::new(),
+            last_synced_track_signature: None,
             singer_search_query: String::new(),
             singers_gallery_window_open: false,
             discord_rpc: crate::discord_rpc::DiscordRpcManager::new(),
-            copaiba_app: crate::copaiba::gui::CopaibaToolkitApp::default(),
-            copaiba_window_open: false,
             packages_window_open: false,
             packages_target_os: 0,
             packages_search: String::new(),
@@ -415,6 +545,10 @@ mod tests {
             autopitch_window_open: false,
             autopitch_options: Default::default(),
             autopitch_scope: crate::dsp::AutoPitchScope::SelectedOnly,
+            autopitch_onnx_model_path: None,
+            autopitch_onnx_vocab_path: None,
+            utau_guide_window_open: false,
+            utau_guide_options: Default::default(),
             batch_lyrics_open: false,
             batch_lyrics_buffer: String::new(),
             last_window_title: String::new(),
@@ -450,6 +584,7 @@ mod tests {
             fx_rack_dialog_state: Default::default(),
             fx_preview_refresh_pending: false,
             frame_time_ema_ms: 16.0,
+            frame_telemetry: Default::default(),
             last_frame_instant: Instant::now(),
             is_dirty: false,
             exit_confirmation_open: false,
@@ -483,7 +618,11 @@ mod tests {
         .unwrap();
         fs::write(diff_dir.path().join("acoustic.onnx"), "fake-onnx").unwrap();
         fs::create_dir_all(diff_dir.path().join("vocoder")).unwrap();
-        fs::write(diff_dir.path().join("vocoder/vocoder.yaml"), "model: model.onnx\n").unwrap();
+        fs::write(
+            diff_dir.path().join("vocoder/vocoder.yaml"),
+            "model: model.onnx\n",
+        )
+        .unwrap();
         fs::write(diff_dir.path().join("vocoder/model.onnx"), "fake-vocoder").unwrap();
         fs::write(diff_dir.path().join("phonemes.txt"), "SP\nAP\na\n").unwrap();
         fs::write(diff_dir.path().join("languages.json"), "{\"pt\": 0}").unwrap();
@@ -509,7 +648,10 @@ mod tests {
             app.project.tracks[0].voicebank_path.as_deref(),
             Some(diff_dir.path().display().to_string().as_str())
         );
-        assert_eq!(app.project.tracks[0].diffsinger_language.as_deref(), Some("pt"));
+        assert_eq!(
+            app.project.tracks[0].diffsinger_language.as_deref(),
+            Some("pt")
+        );
         assert!(app.project.tracks[0].diffsinger_phonemizer.is_some());
         assert!(app.project.tracks[0].diffsinger_speaker.is_some());
         assert!(app.project.tracks[0].diffsinger_provider.is_some());
@@ -539,5 +681,67 @@ mod tests {
         assert!(app.project.tracks[0].diffsinger_language.is_some());
         assert!(app.voicebank.is_none());
         assert_eq!(app.transport_state.voicebank_name, "DiffSinger Voice");
+    }
+
+    #[test]
+    fn sync_active_track_voicebank_switches_voicebank_between_tracks() {
+        let mut app = test_app();
+        let vb1_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            vb1_dir.path().join("oto.ini"),
+            "sample.wav=ka,0,10,20,30,40\n",
+        )
+        .unwrap();
+        fs::write(
+            vb1_dir.path().join("character.txt"),
+            "name=Singer Track 1\nauthor=Author 1\n",
+        )
+        .unwrap();
+
+        let vb2_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            vb2_dir.path().join("oto.ini"),
+            "sample2.wav=ta,0,10,20,30,40\n",
+        )
+        .unwrap();
+        fs::write(
+            vb2_dir.path().join("character.txt"),
+            "name=Singer Track 2\nauthor=Author 2\n",
+        )
+        .unwrap();
+
+        // Track 0 and Track 1
+        app.project.tracks = vec![
+            crate::project::model::UTrack {
+                name: "Track 1".into(),
+                singer: "Singer Track 1".into(),
+                voicebank_path: Some(vb1_dir.path().display().to_string()),
+                ..Default::default()
+            },
+            crate::project::model::UTrack {
+                name: "Track 2".into(),
+                singer: "Singer Track 2".into(),
+                voicebank_path: Some(vb2_dir.path().display().to_string()),
+                ..Default::default()
+            },
+        ];
+
+        // Initially active is Track 0
+        app.active_track_index = 0;
+        app.sync_active_track_voicebank();
+        assert_eq!(app.voicebank.as_ref().unwrap().name, "Singer Track 1");
+        assert_eq!(app.transport_state.voicebank_name, "Singer Track 1");
+
+        // Switch to Track 1
+        app.active_track_index = 1;
+        app.sync_active_track_voicebank();
+        assert_eq!(app.voicebank.as_ref().unwrap().name, "Singer Track 2");
+        assert_eq!(app.transport_state.voicebank_name, "Singer Track 2");
+
+        // Switch back to Track 0
+        app.active_track_index = 0;
+        app.sync_active_track_voicebank();
+        assert_eq!(app.voicebank.as_ref().unwrap().name, "Singer Track 1");
+        assert_eq!(app.transport_state.voicebank_name, "Singer Track 1");
     }
 }

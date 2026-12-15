@@ -221,12 +221,17 @@ impl KamafeuStudioApp {
                                                                 Some((path.clone(), SnapshotRestoreKind::Audio));
                                                         }
                                                         if diff.changed_arrangement {
-                                                            if !diff.changed_marker_indices.is_empty()
+                                                            if diff.markers_differ && diff.sections_differ
+                                                                && ui.button(lang.tr("Restaurar marcadores & seções", "Restore markers & sections")).clicked() {
+                                                                self.snapshot_restore_confirmation =
+                                                                    Some((path.clone(), SnapshotRestoreKind::MarkersAndSections));
+                                                            }
+                                                            if diff.markers_differ
                                                                 && ui.button(lang.tr("Restaurar marcadores", "Restore markers")).clicked() {
                                                                 self.snapshot_restore_confirmation =
                                                                     Some((path.clone(), SnapshotRestoreKind::Markers));
                                                             }
-                                                            if !diff.changed_section_indices.is_empty()
+                                                            if diff.sections_differ
                                                                 && ui.button(lang.tr("Restaurar seções", "Restore sections")).clicked() {
                                                                 self.snapshot_restore_confirmation =
                                                                     Some((path.clone(), SnapshotRestoreKind::Sections));
@@ -274,31 +279,43 @@ impl KamafeuStudioApp {
                         if !(match restore_kind {
                             SnapshotRestoreKind::Notes => diff.changed_note_indices.is_empty(),
                             SnapshotRestoreKind::Audio => diff.changed_wave_part_indices.is_empty(),
-                            SnapshotRestoreKind::Markers => diff.changed_marker_indices.is_empty(),
-                            SnapshotRestoreKind::Sections => diff.changed_section_indices.is_empty(),
+                            SnapshotRestoreKind::Markers => !diff.markers_differ,
+                            SnapshotRestoreKind::Sections => !diff.sections_differ,
+                            SnapshotRestoreKind::MarkersAndSections => {
+                                !diff.markers_differ && !diff.sections_differ
+                            }
                         }) =>
                     {
+                        let empty_indices: Vec<usize> = Vec::new();
                         let indices = match restore_kind {
                             SnapshotRestoreKind::Notes => &diff.changed_note_indices,
                             SnapshotRestoreKind::Audio => &diff.changed_wave_part_indices,
                             SnapshotRestoreKind::Markers => &diff.changed_marker_indices,
                             SnapshotRestoreKind::Sections => &diff.changed_section_indices,
+                            SnapshotRestoreKind::MarkersAndSections => &empty_indices,
                         };
                         let label = match restore_kind {
                             SnapshotRestoreKind::Notes => "nota(s)",
                             SnapshotRestoreKind::Audio => "parte(s) de áudio",
                             SnapshotRestoreKind::Markers => "marcador(es)",
                             SnapshotRestoreKind::Sections => "seção(ões)",
+                            SnapshotRestoreKind::MarkersAndSections => "marcadores e seções",
+                        };
+                        let count_str = if indices.is_empty() {
+                            "todos os".to_string()
+                        } else {
+                            indices.len().to_string()
                         };
                         ui.label(format!(
-                            "Substituir {} {} do projeto atual pelo snapshot?",
-                            indices.len(), label
+                            "Substituir {count_str} {label} do projeto atual pelo snapshot?",
                         ));
                         ui.label(
                             egui::RichText::new(match restore_kind {
                                 SnapshotRestoreKind::Notes => "O arranjo, o áudio e as configurações de render serão preservados.",
                                 SnapshotRestoreKind::Audio => "As notas, fonemas e configurações de render serão preservados.",
-                                SnapshotRestoreKind::Markers | SnapshotRestoreKind::Sections => "Notas, fonemas e áudio serão preservados.",
+                                SnapshotRestoreKind::Markers
+                                | SnapshotRestoreKind::Sections
+                                | SnapshotRestoreKind::MarkersAndSections => "Notas, fonemas e áudio serão preservados.",
                             })
                             .small(),
                         );
@@ -325,6 +342,7 @@ impl KamafeuStudioApp {
                                     SnapshotRestoreKind::Audio => crate::project::restore_wave_part_indices(&self.project, &snapshot_project, indices),
                                     SnapshotRestoreKind::Markers => crate::project::restore_marker_indices(&self.project, &snapshot_project, indices),
                                     SnapshotRestoreKind::Sections => crate::project::restore_section_indices(&self.project, &snapshot_project, indices),
+                                    SnapshotRestoreKind::MarkersAndSections => crate::project::restore_markers_and_sections(&self.project, &snapshot_project),
                                 };
                                 match restored {
                                     Ok(restored) => {
@@ -338,6 +356,7 @@ impl KamafeuStudioApp {
                                             SnapshotRestoreKind::Audio => "Áudio restaurado do snapshot; undo disponível.",
                                             SnapshotRestoreKind::Markers => "Marcadores restaurados do snapshot; undo disponível.",
                                             SnapshotRestoreKind::Sections => "Seções restauradas do snapshot; undo disponível.",
+                                            SnapshotRestoreKind::MarkersAndSections => "Marcadores e seções restaurados do snapshot; undo disponível.",
                                         }
                                         .to_string();
                                     }

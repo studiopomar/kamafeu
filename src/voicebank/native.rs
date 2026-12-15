@@ -514,6 +514,41 @@ impl NativeBank {
             reviewed_unit_count,
         })
     }
+
+    /// Render a validated `PhrasePlan` using either an explicit preview backend
+    /// (`Sola` or `World`) or the bank manifest's default engine (`kamafeu.tainah-world` -> `World`,
+    /// `kamafeu.concat` -> `Sola`).
+    pub fn render_phrase(
+        &self,
+        plan: &super::planner::PhrasePlan,
+        output_sample_rate: u32,
+        backend_override: Option<super::render::PreviewBackend>,
+    ) -> Result<super::render::RenderedPhrase, String> {
+        let backend = backend_override.unwrap_or({
+            if self.manifest.engine.id == "kamafeu.tainah-world" {
+                super::render::PreviewBackend::World
+            } else {
+                super::render::PreviewBackend::Sola
+            }
+        });
+        match backend {
+            super::render::PreviewBackend::Sola => {
+                super::render::render_phrase_sola(self, plan, output_sample_rate)
+            }
+            super::render::PreviewBackend::World => {
+                super::render::render_phrase_world(self, plan, output_sample_rate)
+            }
+        }
+    }
+
+    /// Compare SOLA and Tainah (WORLD) rendering for the same `PhrasePlan`.
+    pub fn compare_phrase_backends(
+        &self,
+        plan: &super::planner::PhrasePlan,
+        output_sample_rate: u32,
+    ) -> Result<super::render::BackendComparisonReport, String> {
+        super::render::compare_phrase_backends(self, plan, output_sample_rate)
+    }
 }
 
 fn hash_record(hasher: &mut sha2::Sha256, name: &str, bytes: &[u8]) {

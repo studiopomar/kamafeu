@@ -313,8 +313,8 @@ impl TrackRenderer {
             crate::phonemizer::PhonemizerMode::BasicCV
         };
         let mix_strategy = wavtool_driver.mix_strategy();
-        let preview_skip_failed_phones = vocal_mode
-            .is_some_and(|options| options.preview_skip_failed_phones);
+        let preview_skip_failed_phones =
+            vocal_mode.is_some_and(|options| options.preview_skip_failed_phones);
         log(
             0.0,
             &format!(
@@ -641,9 +641,16 @@ impl TrackRenderer {
             };
             let consonant_time_scale =
                 crate::phonemizer::consonant_velocity_time_scale(consonant_velocity);
-            let raw_scaled_consonant = consonant_ms.max(0.0) * consonant_time_scale;
+            let effective_source_consonant_ms = if consonant_ms > 0.0 {
+                consonant_ms
+            } else if phone.expressions.consonant_timing_offset_ms.abs() > 0.5 {
+                (phone.duration_ms.max(20.0) * 0.22).clamp(18.0, 85.0)
+            } else {
+                0.0
+            };
+            let raw_scaled_consonant = effective_source_consonant_ms * consonant_time_scale;
             let active_consonant_ms =
-                (raw_scaled_consonant + phone.expressions.consonant_timing_offset_ms).max(0.0);
+                (raw_scaled_consonant - phone.expressions.consonant_timing_offset_ms).max(0.0);
 
             let duration_correction_ms =
                 timing.preutter_ms - timing.tail_intrude_ms + timing.tail_overlap_ms;
@@ -697,7 +704,7 @@ impl TrackRenderer {
                 flags,
                 offset_ms,
                 duration_ms: dur_required,
-                source_consonant_ms: consonant_ms.max(0.0),
+                source_consonant_ms: effective_source_consonant_ms,
                 consonant_ms: active_consonant_ms,
                 cutoff_ms,
                 volume: phone.expressions.volume,
@@ -782,6 +789,34 @@ impl TrackRenderer {
                 logs.push((
                     progress,
                     format!("  [Sample Rate] Converted {src_sample_rate}Hz -> {sample_rate}Hz"),
+                ));
+            }
+
+            // Aplicar modelagem acústica de textura vocal / rasp (Growl)
+            let growl_val = phone.expressions.growl;
+            if growl_val > 0.001 {
+                let growl_t = crate::dsp::growl::GrowlType::from_u8(phone.expressions.growl_type);
+                let note_f0 = if target_freq > 20.0 {
+                    target_freq as f32
+                } else {
+                    crate::dsp::pitch::note_name_to_midi(&phone.pitch)
+                        .map(|m| crate::dsp::pitch::midi_to_freq(f64::from(m)))
+                        .unwrap_or(220.0) as f32
+                };
+                crate::dsp::growl::apply_growl(
+                    &mut note_rendered,
+                    sample_rate,
+                    note_f0,
+                    (growl_val / 100.0) as f32,
+                    growl_t,
+                );
+                if res_args.output_wav.is_file() {
+                    let _ =
+                        Self::save_wav_samples(&res_args.output_wav, &note_rendered, sample_rate);
+                }
+                logs.push((
+                    progress,
+                    format!("  [Growl] Applied {:?} depth={:.1}%", growl_t, growl_val),
                 ));
             }
 

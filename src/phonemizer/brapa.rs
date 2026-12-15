@@ -2,6 +2,32 @@ use crate::oto::Voicebank;
 use crate::phonemizer::RenderPhone;
 use crate::project::model::UNote;
 
+fn fit_transition_durations(durations: &mut [f64], available_ms: f64) -> f64 {
+    for duration in durations.iter_mut() {
+        if !duration.is_finite() || *duration < 0.0 {
+            *duration = 0.0;
+        }
+    }
+    let requested = durations.iter().sum::<f64>();
+    let available = if available_ms.is_finite() {
+        available_ms.max(0.0)
+    } else {
+        0.0
+    };
+    let fitted = requested.min(available);
+    if requested > 0.0 && fitted < requested {
+        let scale = fitted / requested;
+        for duration in durations {
+            *duration = if duration.is_finite() && *duration > 0.0 {
+                *duration * scale
+            } else {
+                0.0
+            };
+        }
+    }
+    fitted
+}
+
 pub struct VccvBrapaPhonemizer;
 
 impl VccvBrapaPhonemizer {
@@ -704,12 +730,7 @@ impl VccvBrapaPhonemizer {
                                 gap
                             };
                             let borrow = total_trans_dur.min(available);
-                            if total_trans_dur > 0.0 {
-                                for duration in &mut trans_durs {
-                                    *duration *= borrow / total_trans_dur;
-                                }
-                            }
-                            total_trans_dur = borrow;
+                            total_trans_dur = fit_transition_durations(&mut trans_durs, borrow);
                             if gap <= 0.001 {
                                 last_p.duration_ms -= borrow;
                             }
@@ -719,6 +740,9 @@ impl VccvBrapaPhonemizer {
                         let mut trans_pos = syl_start_pos - total_trans_dur;
                         for (alias_idx, alias) in aliases[..aliases.len() - 1].iter().enumerate() {
                             let dur = trans_durs[alias_idx];
+                            if dur <= 0.0 {
+                                continue;
+                            }
                             let final_alias = vb
                                 .find_mapped_entry(alias, &trans_pitch)
                                 .map(|e| e.alias.clone())
@@ -737,7 +761,7 @@ impl VccvBrapaPhonemizer {
                                 flags: note.flags.clone(),
                                 resolved_alias: None,
                                 resolved_timbre: None,
-                        coda_truncation: false,
+                                coda_truncation: false,
                             });
                             trans_pos += dur;
                         }
@@ -767,17 +791,21 @@ impl VccvBrapaPhonemizer {
                             flags: note.flags.clone(),
                             resolved_alias: None,
                             resolved_timbre: None,
-                        coda_truncation: false,
+                            coda_truncation: false,
                         });
                     } else {
                         if let Some(last_p) = note_phones.last_mut() {
                             let borrow = total_trans_dur.min((last_p.duration_ms - 20.0).max(0.0));
+                            total_trans_dur = fit_transition_durations(&mut trans_durs, borrow);
                             last_p.duration_ms -= borrow;
                         }
 
                         let mut trans_pos = syl_start_pos - total_trans_dur;
                         for (alias_idx, alias) in aliases[..aliases.len() - 1].iter().enumerate() {
                             let dur = trans_durs[alias_idx];
+                            if dur <= 0.0 {
+                                continue;
+                            }
                             let final_alias = vb
                                 .find_mapped_entry(alias, &note.pitch)
                                 .map(|e| e.alias.clone())
@@ -802,7 +830,7 @@ impl VccvBrapaPhonemizer {
                                 flags: note.flags.clone(),
                                 resolved_alias: None,
                                 resolved_timbre: None,
-                        coda_truncation: false,
+                                coda_truncation: false,
                             });
                             trans_pos += dur;
                         }
@@ -832,7 +860,7 @@ impl VccvBrapaPhonemizer {
                             flags: note.flags.clone(),
                             resolved_alias: None,
                             resolved_timbre: None,
-                        coda_truncation: false,
+                            coda_truncation: false,
                         });
                     }
                 }
@@ -881,22 +909,11 @@ impl VccvBrapaPhonemizer {
                                     flags: note.flags.clone(),
                                     resolved_alias: None,
                                     resolved_timbre: None,
-                        coda_truncation: false,
+                                    coda_truncation: false,
                                 });
                             }
                         }
                     }
-                }
-            }
-
-            if !note.phoneme_durations_ms.is_empty() && !note_phones.is_empty() {
-                let custom_durs = note.resolved_phoneme_durations(note_phones.len());
-                let initial_offset = note_phones[0].position_ms;
-                let mut cur_pos = initial_offset;
-                for (phone, &dur) in note_phones.iter_mut().zip(custom_durs.iter()) {
-                    phone.position_ms = cur_pos;
-                    phone.duration_ms = dur;
-                    cur_pos += dur;
                 }
             }
 
@@ -915,6 +932,49 @@ pub type BrapaCVCPhonemizer = VccvBrapaPhonemizer;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transition_durations_are_scaled_to_the_actual_available_interval() {
+        let mut durations = [18.0, 42.0];
+        let total = fit_transition_durations(&mut durations, 15.0);
+        assert!((total - 15.0).abs() < 1e-9);
+        assert!((durations.iter().sum::<f64>() - 15.0).abs() < 1e-9);
+        assert!(durations.iter().all(|duration| *duration > 0.0));
+
+        let mut no_room = [20.0, 10.0];
+        assert_eq!(fit_transition_durations(&mut no_room, 0.0), 0.0);
+        assert_eq!(no_room, [0.0, 0.0]);
+
+        let mut invalid = [f64::NAN, 10.0];
+        assert_eq!(fit_transition_durations(&mut invalid, 20.0), 10.0);
+        assert_eq!(invalid, [0.0, 10.0]);
+    }
+
+    #[test]
+    fn short_internal_syllable_does_not_emit_an_overlong_vc() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut voicebank = Voicebank::new(directory.path()).unwrap();
+        for alias in ["- a", "a s", "s a"] {
+            voicebank.entries.insert(
+                alias.to_string(),
+                crate::oto::OtoEntry::new(
+                    format!("{alias}.wav"),
+                    alias.to_string(),
+                    0.0,
+                    50.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ),
+            );
+        }
+        let note = UNote::new("a s a", "C4", 0.0, 40.0);
+        let phones = VccvBrapaPhonemizer::apply_phonemizer(&[note], &voicebank);
+
+        assert!(phones.iter().all(|phone| phone.duration_ms > 0.0));
+        assert!(phones.iter().all(|phone| phone.duration_ms <= 20.0));
+        assert!(!phones.iter().any(|phone| phone.lyric == "a s"));
+    }
 
     #[test]
     fn test_vccv_brapa_replacements() {

@@ -216,29 +216,86 @@ impl Default for TransportState {
 pub enum EditTool {
     #[default]
     Pointer, // Select / Move / Resize
-    Pencil,    // Draw new notes
-    Brush,     // Continuous note brush (paint consecutive quantized notes on drag)
-    PitchDraw, // Draw pitch curve splines
-    Slice,     // Split note into two
-    Eraser,    // Delete notes
+    Pencil,     // Draw new notes
+    Brush,      // Continuous note brush (paint consecutive quantized notes on drag)
+    PitchDraw,  // Draw pitch curve splines
+    Slice,      // Split note into two
+    Eraser,     // Delete notes
     Annotation, // Annotations / freehand drawings on piano roll
+    Chord,      // Stamp a chord at the snapped time and pitch
+    Audition,   // Preview pitch without editing notes
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChordQuality {
+    #[default]
+    Major,
+    Minor,
+    Diminished,
+    Augmented,
+    MajorSeventh,
+    MinorSeventh,
+}
+
+impl ChordQuality {
+    pub const ALL: [Self; 6] = [
+        Self::Major,
+        Self::Minor,
+        Self::Diminished,
+        Self::Augmented,
+        Self::MajorSeventh,
+        Self::MinorSeventh,
+    ];
+
+    pub fn label(self, lang: crate::config::AppLanguage) -> &'static str {
+        match (self, lang.is_en()) {
+            (Self::Major, true) => "Major",
+            (Self::Major, false) => "Maior",
+            (Self::Minor, true) => "Minor",
+            (Self::Minor, false) => "Menor",
+            (Self::Diminished, true) => "Diminished",
+            (Self::Diminished, false) => "Diminuto",
+            (Self::Augmented, true) => "Augmented",
+            (Self::Augmented, false) => "Aumentado",
+            (Self::MajorSeventh, true) => "Major 7",
+            (Self::MajorSeventh, false) => "Maior com 7ª",
+            (Self::MinorSeventh, true) => "Minor 7",
+            (Self::MinorSeventh, false) => "Menor com 7ª",
+        }
+    }
+
+    pub fn intervals(self) -> &'static [u8] {
+        match self {
+            Self::Major => &[0, 4, 7],
+            Self::Minor => &[0, 3, 7],
+            Self::Diminished => &[0, 3, 6],
+            Self::Augmented => &[0, 4, 8],
+            Self::MajorSeventh => &[0, 4, 7, 11],
+            Self::MinorSeventh => &[0, 3, 7, 10],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AnnotationSubTool {
     #[default]
-    Pen,         // Opaque ink pen
+    Pen, // Opaque ink pen
     Highlighter, // Translucent highlighter marker
     TextNote,    // Sticky note / text callout
-    Eraser,      // Erase annotation strokes
+    Line,
+    Rectangle,
+    Ellipse,
+    Number,
+    Countdown,
+    Eraser, // Erase annotation strokes
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PitchSubTool {
     #[default]
-    Freehand, // Desenho livre com suavização
-    Line,    // Reta / Glissando linear
-    Vibrato, // Pincel de vibrato senoidal
+    Freehand, // Traço livre da curva base e edição de pontos
+    Line,    // Segmento reto / glissando linear
+    Vibrato, // Comprimento e profundidade da camada UTAU de vibrato
     Smooth,  // Pincel suavizador (moving average)
 }
 

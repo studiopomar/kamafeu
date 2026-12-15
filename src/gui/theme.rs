@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemePreset {
+    #[serde(alias = "DamascoStudio")]
+    DiscoStudio,
     CalafateEditorial,
     PomarNeon,
     MelodyneGold,
@@ -16,7 +18,8 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    pub const ALL: [ThemePreset; 9] = [
+    pub const ALL: [ThemePreset; 10] = [
+        ThemePreset::DiscoStudio,
         ThemePreset::CalafateEditorial,
         ThemePreset::PomarNeon,
         ThemePreset::MelodyneGold,
@@ -35,6 +38,7 @@ impl ThemePreset {
     pub fn display_name_for(&self, lang: crate::config::AppLanguage) -> &'static str {
         match lang {
             crate::config::AppLanguage::PtBr => match self {
+                ThemePreset::DiscoStudio => "Disco Studio 4.0",
                 ThemePreset::CalafateEditorial => "Calafate 3.0",
                 ThemePreset::PomarNeon => "Pomar Neon (Esmeralda)",
                 ThemePreset::MelodyneGold => "Âmbar Clássico",
@@ -46,6 +50,7 @@ impl ThemePreset {
                 ThemePreset::Custom => "Personalizado",
             },
             crate::config::AppLanguage::EnUs => match self {
+                ThemePreset::DiscoStudio => "Disco Studio 4.0",
                 ThemePreset::CalafateEditorial => "Calafate 3.0",
                 ThemePreset::PomarNeon => "Pomar Neon (Emerald)",
                 ThemePreset::MelodyneGold => "Classic Amber",
@@ -66,6 +71,9 @@ impl ThemePreset {
     pub fn description_for(&self, lang: crate::config::AppLanguage) -> &'static str {
         match lang {
             crate::config::AppLanguage::PtBr => match self {
+                ThemePreset::DiscoStudio => {
+                    "Preto de vinil, marfim de encarte e tons de terracota e âmbar inspirados nos rótulos dos discos."
+                }
                 ThemePreset::CalafateEditorial => {
                     "Grafite quente, ameixa suave e coral de goiaba para uma identidade de estúdio própria."
                 }
@@ -93,6 +101,9 @@ impl ThemePreset {
                 ThemePreset::Custom => "Esquema totalmente configurado pelo usuário.",
             },
             crate::config::AppLanguage::EnUs => match self {
+                ThemePreset::DiscoStudio => {
+                    "Vinyl black, sleeve ivory, and terracotta and amber tones inspired by record labels."
+                }
                 ThemePreset::CalafateEditorial => {
                     "Warm graphite, soft plum, and guava coral for a distinctive studio identity."
                 }
@@ -275,7 +286,7 @@ impl Default for ThemeSemanticColors {
 
 impl Default for ThemeConfig {
     fn default() -> Self {
-        Self::from_preset(ThemePreset::CalafateEditorial)
+        Self::from_preset(ThemePreset::DiscoStudio)
     }
 }
 
@@ -328,6 +339,61 @@ pub fn readable_text_on_rgb(bg: [u8; 3]) -> [u8; 3] {
     }
 }
 
+/// Adjust only the displayed foreground, preserving saved palette values.
+/// Use the least change towards black/white that is legible on every surface.
+fn contrasting_foreground(color: [u8; 3], surfaces: &[[u8; 3]], minimum: f32) -> [u8; 3] {
+    let score = |candidate| {
+        surfaces
+            .iter()
+            .map(|bg| contrast_ratio_rgb(candidate, *bg))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if score(color) >= minimum {
+        return color;
+    }
+    let blend = |target: f32, step: u16| {
+        color.map(|channel| {
+            (channel as f32 + (target - channel as f32) * step as f32 / 255.0).round() as u8
+        })
+    };
+    let mut result = color;
+    let mut smallest_change = 256;
+    let mut best_score = score(color);
+    for target in [0.0, 255.0] {
+        let endpoint = blend(target, 255);
+        let endpoint_score = score(endpoint);
+        if endpoint_score < minimum {
+            if smallest_change == 256 && endpoint_score > best_score {
+                result = endpoint;
+                best_score = endpoint_score;
+            }
+            continue;
+        }
+        let (mut low, mut high) = (0, 255);
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if score(blend(target, middle)) >= minimum {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        if high < smallest_change {
+            smallest_change = high;
+            result = blend(target, high);
+        }
+    }
+    result
+}
+
+fn composite_rgb(foreground: Color32, background: [u8; 3]) -> [u8; 3] {
+    let color = foreground.to_srgba_unmultiplied();
+    let alpha = color[3] as f32 / 255.0;
+    std::array::from_fn(|index| {
+        (color[index] as f32 * alpha + background[index] as f32 * (1.0 - alpha)).round() as u8
+    })
+}
+
 impl ThemeConfig {
     pub fn validate(&self) -> Result<(), String> {
         let finite_in =
@@ -352,6 +418,47 @@ impl ThemeConfig {
         Ok(())
     }
 
+    /// Primary button style (accent fill/stroke) reserved for the main CTA in a bar.
+    pub fn primary_button<'a>(&self, label: &'a str, min_width: f32) -> egui::Button<'a> {
+        egui::Button::new(
+            egui::RichText::new(label)
+                .strong()
+                .size(10.0)
+                .color(self.accent_c32()),
+        )
+        .min_size(egui::vec2(min_width, 20.0))
+        .fill(self.c32_alpha(self.accent_color, 0.22))
+        .stroke(egui::Stroke::new(1.0_f32, self.accent_c32()))
+        .rounding(egui::Rounding::same(3.5))
+    }
+
+    /// Secondary button style (neutral surface with subtle border).
+    pub fn secondary_button<'a>(&self, label: &'a str, min_width: f32) -> egui::Button<'a> {
+        egui::Button::new(
+            egui::RichText::new(label)
+                .size(10.0)
+                .color(self.text_primary_c32()),
+        )
+        .min_size(egui::vec2(min_width, 20.0))
+        .fill(self.bg_header_c32())
+        .stroke(egui::Stroke::new(1.0_f32, self.grid_line_bar_c32()))
+        .rounding(egui::Rounding::same(3.5))
+    }
+
+    /// Compact icon button (22x20) with subtle border.
+    pub fn icon_button<'a>(&self, icon: &'a str) -> egui::Button<'a> {
+        egui::Button::new(
+            egui::RichText::new(icon)
+                .size(11.5)
+                .strong()
+                .color(self.text_muted_c32()),
+        )
+        .min_size(egui::vec2(24.0, 20.0))
+        .fill(self.bg_header_c32())
+        .stroke(egui::Stroke::new(1.0_f32, self.grid_line_sub_c32()))
+        .rounding(egui::Rounding::same(3.5))
+    }
+
     /// Upgrade only the exact original Pomar preset. Customized themes are
     /// intentionally left untouched.
     pub fn upgrade_legacy_pomar_neon(&mut self) -> bool {
@@ -370,8 +477,61 @@ impl ThemeConfig {
         is_legacy
     }
 
+    /// Replace only the unmodified Damasco 4.0 draft palette with the final
+    /// Disco identity; custom palettes keep every saved color.
+    pub fn upgrade_legacy_damasco_studio(&mut self) -> bool {
+        let is_legacy = self.preset == ThemePreset::DiscoStudio
+            && self.bg_canvas == [18, 23, 30]
+            && self.bg_panel == [26, 33, 42]
+            && self.bg_header == [35, 44, 55]
+            && self.note_fill == [61, 126, 158]
+            && self.note_stroke == [109, 177, 204]
+            && self.note_selected_fill == [185, 133, 59]
+            && self.note_selected_stroke == [250, 220, 166]
+            && self.accent_color == [104, 169, 195]
+            && self.playhead_color == [235, 174, 85]
+            && self.text_primary == [233, 239, 244]
+            && self.text_muted == [164, 177, 190];
+        if is_legacy {
+            *self = Self::from_preset(ThemePreset::DiscoStudio);
+        }
+        is_legacy
+    }
+
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
+            ThemePreset::DiscoStudio => Self {
+                preset: ThemePreset::DiscoStudio,
+                bg_canvas: [20, 19, 18],
+                bg_panel: [30, 28, 26],
+                bg_header: [43, 40, 36],
+                bg_row_white_key: [39, 36, 32],
+                bg_row_black_key: [23, 21, 20],
+                bg_keyboard_white: [232, 222, 202],
+                bg_keyboard_black: [28, 26, 24],
+                grid_line_bar: [78, 67, 53],
+                grid_line_sub: [49, 44, 37],
+                note_fill: [150, 82, 62],
+                note_stroke: [205, 127, 92],
+                note_selected_fill: [197, 151, 75],
+                note_selected_stroke: [250, 232, 194],
+                note_hover: [175, 97, 69],
+                note_corner_radius: 3.0,
+                note_stroke_width: 1.0,
+                note_opacity: 1.0,
+                note_waveform_opacity: 0.36,
+                note_waveform_color: [215, 201, 176],
+                pitch_curve_color: [180, 148, 179],
+                pitch_anchor_color: [240, 192, 107],
+                accent_color: [206, 136, 72],
+                playhead_color: [243, 190, 80],
+                text_primary: [239, 231, 215],
+                text_muted: [177, 164, 142],
+                text_note_tag: [255, 248, 234],
+                ui_corner_radius: 3.5,
+                panel_opacity: 1.0,
+                semantic: ThemeSemanticColors::default(),
+            },
             ThemePreset::CalafateEditorial => Self {
                 preset: ThemePreset::CalafateEditorial,
                 bg_canvas: [32, 30, 34],
@@ -629,7 +789,7 @@ impl ThemeConfig {
                 semantic: ThemeSemanticColors::default(),
             },
             ThemePreset::Custom => {
-                let mut theme = Self::from_preset(ThemePreset::CalafateEditorial);
+                let mut theme = Self::from_preset(ThemePreset::DiscoStudio);
                 theme.preset = ThemePreset::Custom;
                 theme
             }
@@ -717,38 +877,11 @@ impl ThemeConfig {
     }
 
     pub fn note_selected_fill_c32(&self) -> Color32 {
-        let raw = self.c32_alpha(self.note_selected_fill, self.note_opacity);
-        let luminance = 0.2126 * raw.r() as f32 + 0.7152 * raw.g() as f32 + 0.0722 * raw.b() as f32;
-        if luminance > 150.0 {
-            let scale = 150.0 / luminance;
-            Color32::from_rgba_unmultiplied(
-                (raw.r() as f32 * scale) as u8,
-                (raw.g() as f32 * scale) as u8,
-                (raw.b() as f32 * scale) as u8,
-                raw.a(),
-            )
-        } else {
-            raw
-        }
+        self.c32_alpha(self.note_selected_fill, self.note_opacity)
     }
 
     pub fn note_selected_stroke_c32(&self) -> Color32 {
-        let raw = self.c32(self.note_selected_stroke);
-        // Theme files created by older versions often stored a near-white
-        // selected outline. Keep the configured hue, but cap its luminance
-        // so selected notes remain readable on saturated note fills.
-        let luminance = 0.2126 * raw.r() as f32 + 0.7152 * raw.g() as f32 + 0.0722 * raw.b() as f32;
-        if luminance > 185.0 {
-            let scale = 185.0 / luminance;
-            Color32::from_rgba_unmultiplied(
-                (raw.r() as f32 * scale) as u8,
-                (raw.g() as f32 * scale) as u8,
-                (raw.b() as f32 * scale) as u8,
-                raw.a(),
-            )
-        } else {
-            raw
-        }
+        self.c32(self.note_selected_stroke)
     }
 
     pub fn note_hover_c32(&self) -> Color32 {
@@ -821,7 +954,7 @@ impl ThemeConfig {
     }
 
     pub fn accent_c32(&self) -> Color32 {
-        self.c32(self.accent_color)
+        self.ui_foreground(self.accent_color)
     }
 
     pub fn playhead_c32(&self) -> Color32 {
@@ -829,11 +962,11 @@ impl ThemeConfig {
     }
 
     pub fn text_primary_c32(&self) -> Color32 {
-        self.c32(self.text_primary)
+        self.ui_foreground(self.text_primary)
     }
 
     pub fn text_muted_c32(&self) -> Color32 {
-        self.c32(self.text_muted)
+        self.ui_foreground(self.text_muted)
     }
 
     pub fn text_note_tag_c32(&self) -> Color32 {
@@ -845,21 +978,27 @@ impl ThemeConfig {
         self.c32(readable_text_on_rgb(bg))
     }
 
-    /// Retorna a cor da letra da nota garantindo alto contraste legível.
-    /// Se a cor configurada no tema (`text_note_tag`) mantiver contraste satisfatório (>= 4.0:1)
-    /// contra o preenchimento da nota, ela é preservada; caso contrário, seleciona
-    /// automaticamente a melhor cor (clara ou escura) para legibilidade absoluta.
+    /// Match lyrics to the actual selected/normal fill composited over both
+    /// piano rows, including user-configured note transparency.
     pub fn note_lyric_color(&self, is_selected: bool) -> Color32 {
-        let bg = if is_selected {
-            self.note_selected_fill
+        let fill = if is_selected {
+            self.note_selected_fill_c32()
         } else {
-            self.note_fill
+            self.note_fill_c32()
         };
-        if contrast_ratio_rgb(self.text_note_tag, bg) >= 4.8 {
-            self.text_note_tag_c32()
-        } else {
-            self.readable_text_on(bg)
-        }
+        let surfaces = [
+            composite_rgb(fill, self.bg_row_white_key),
+            composite_rgb(fill, self.bg_row_black_key),
+        ];
+        self.c32(contrasting_foreground(self.text_note_tag, &surfaces, 4.5))
+    }
+
+    fn ui_foreground(&self, color: [u8; 3]) -> Color32 {
+        self.c32(contrasting_foreground(
+            color,
+            &[self.bg_canvas, self.bg_panel, self.bg_header],
+            4.5,
+        ))
     }
 
     pub fn ui_rounding(&self) -> Rounding {
@@ -904,19 +1043,19 @@ impl ThemeConfig {
     /// Elas permanecem legíveis em todos os presets, mas não competem com o
     /// acento autoral do tema.
     pub fn success_c32(&self) -> Color32 {
-        self.c32(self.semantic.success)
+        self.ui_foreground(self.semantic.success)
     }
 
     pub fn warning_c32(&self) -> Color32 {
-        self.c32(self.semantic.warning)
+        self.ui_foreground(self.semantic.warning)
     }
 
     pub fn danger_c32(&self) -> Color32 {
-        self.c32(self.semantic.danger)
+        self.ui_foreground(self.semantic.danger)
     }
 
     pub fn info_c32(&self) -> Color32 {
-        self.c32(self.semantic.info)
+        self.ui_foreground(self.semantic.info)
     }
 
     pub fn waveform_c32(&self) -> Color32 {
@@ -942,7 +1081,7 @@ impl ThemeConfig {
     pub fn card_stroke(&self) -> Stroke {
         // Cards devem separar grupos de conteúdo sem criar uma caixa pesada
         // ao redor de cada controle.
-        Stroke::new(0.8_f32, self.grid_line_sub_c32().linear_multiply(0.30))
+        Stroke::new(0.8_f32, self.grid_line_sub_c32())
     }
 
     pub fn card_border_c32(&self) -> Color32 {
@@ -966,7 +1105,6 @@ impl ThemeConfig {
         let canvas_bg = self.bg_canvas_c32();
         let accent = self.accent_c32();
         let text_p = self.text_primary_c32();
-        let text_m = self.text_muted_c32();
         let grid_bar = self.grid_line_bar_c32();
         let grid_sub = self.grid_line_sub_c32();
         let round = self.ui_rounding();
@@ -993,7 +1131,7 @@ impl ThemeConfig {
             spread: 0.0,
             color: Color32::from_black_alpha(30),
         };
-        visuals.window_stroke = Stroke::new(0.8_f32, grid_bar.linear_multiply(0.30));
+        visuals.window_stroke = Stroke::new(0.8_f32, grid_bar);
         visuals.extreme_bg_color = canvas_bg;
         visuals.faint_bg_color = header_bg;
         visuals.code_bg_color = canvas_bg;
@@ -1002,13 +1140,13 @@ impl ThemeConfig {
         visuals.widgets.noninteractive.bg_fill = panel_bg;
         visuals.widgets.noninteractive.bg_stroke =
             Stroke::new(0.8_f32, grid_sub.linear_multiply(0.24));
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text_m);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text_p);
         visuals.widgets.noninteractive.rounding = round;
 
-        // Controles inativos ficam próximos da superfície em vez de formar
-        // uma grade de caixas fortes. O contraste aparece quando há ação.
-        visuals.widgets.inactive.bg_fill = panel_bg;
-        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        // Lift resting controls above the panel; keep a subtle visible edge
+        // so available actions remain recognizable before hover.
+        visuals.widgets.inactive.bg_fill = header_bg;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(0.8_f32, grid_bar);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text_p);
         visuals.widgets.inactive.rounding = Rounding::same(self.ui_corner_radius.max(5.0));
 
@@ -1038,9 +1176,13 @@ impl ThemeConfig {
         );
         visuals.widgets.hovered.rounding = Rounding::same(self.ui_corner_radius.max(5.0));
 
-        visuals.widgets.active.bg_fill = self.c32_alpha(self.accent_color, 0.16);
+        let active_bg = composite_rgb(self.c32_alpha(self.accent_color, 0.16), self.bg_panel);
+        visuals.widgets.active.bg_fill = self.c32(active_bg);
         visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.2_f32, text_p);
+        visuals.widgets.active.fg_stroke = Stroke::new(
+            1.2_f32,
+            self.c32(contrasting_foreground(self.text_primary, &[active_bg], 4.5)),
+        );
         visuals.widgets.active.rounding = Rounding::same(self.ui_corner_radius.max(5.0));
 
         visuals.widgets.open.bg_fill = header_bg;
@@ -1048,13 +1190,17 @@ impl ThemeConfig {
         visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, text_p);
         visuals.widgets.open.rounding = round;
 
-        // Use the note selection palette for egui selections too. The accent
-        // can be neon/near-white in older themes and makes selected labels
-        // unreadable when egui paints its selection layer.
-        visuals.selection.bg_fill = self.note_selected_fill_c32().linear_multiply(0.32);
+        // Resolve selection as an opaque surface, then choose its text color.
+        // egui also uses selection.stroke for selected labels and text edits.
+        let selection_bg = composite_rgb(self.c32_alpha(self.accent_color, 0.24), self.bg_panel);
+        visuals.selection.bg_fill = self.c32(selection_bg);
         visuals.selection.stroke = Stroke::new(
             1.0_f32,
-            self.note_selected_stroke_c32().linear_multiply(0.72),
+            self.c32(contrasting_foreground(
+                self.text_primary,
+                &[selection_bg],
+                4.5,
+            )),
         );
 
         visuals.override_text_color = None;
@@ -1158,10 +1304,16 @@ mod tests {
                 egui::style::HandleShape::Rect { aspect_ratio: 0.55 },
                 "{preset:?}"
             );
-            assert_eq!(
-                visuals.selection.bg_fill,
-                theme.note_selected_fill_c32().linear_multiply(0.32),
-                "{preset:?}"
+            assert!(
+                contrast_ratio_rgb(
+                    visuals.selection.stroke.color.to_array()[..3]
+                        .try_into()
+                        .unwrap(),
+                    visuals.selection.bg_fill.to_array()[..3]
+                        .try_into()
+                        .unwrap(),
+                ) >= 4.5,
+                "{preset:?}: selected control text"
             );
             assert_eq!(
                 visuals.widgets.inactive.fg_stroke.color,
@@ -1193,9 +1345,9 @@ mod tests {
     }
 
     #[test]
-    fn default_theme_is_calafate_editorial_and_valid() {
+    fn default_theme_is_disco_studio_and_valid() {
         let theme = ThemeConfig::default();
-        assert_eq!(theme.preset, ThemePreset::CalafateEditorial);
+        assert_eq!(theme.preset, ThemePreset::DiscoStudio);
         theme.validate().expect("default theme must be valid");
         assert!(meets_text_contrast(theme.text_primary, theme.bg_canvas));
         assert!(meets_text_contrast(theme.text_primary, theme.bg_panel));
@@ -1281,6 +1433,78 @@ mod tests {
     }
 
     #[test]
+    fn displayed_text_contrasts_with_effective_surfaces_in_all_presets() {
+        let rgb = |color: Color32| [color.r(), color.g(), color.b()];
+        for preset in ThemePreset::ALL {
+            let theme = ThemeConfig::from_preset(preset);
+            let saved = theme.clone();
+            for foreground in [
+                theme.text_primary_c32(),
+                theme.text_muted_c32(),
+                theme.accent_c32(),
+                theme.success_c32(),
+                theme.warning_c32(),
+                theme.danger_c32(),
+                theme.info_c32(),
+            ] {
+                for background in [theme.bg_canvas, theme.bg_panel, theme.bg_header] {
+                    assert!(
+                        contrast_ratio_rgb(rgb(foreground), background) >= 4.5,
+                        "{preset:?}: {foreground:?} on {background:?}"
+                    );
+                }
+            }
+            let visuals = theme.create_egui_visuals();
+            for widget in [
+                visuals.widgets.inactive,
+                visuals.widgets.hovered,
+                visuals.widgets.active,
+                visuals.widgets.open,
+            ] {
+                assert!(
+                    contrast_ratio_rgb(rgb(widget.fg_stroke.color), rgb(widget.bg_fill)) >= 4.5,
+                    "{preset:?}: widget text"
+                );
+            }
+            assert_eq!(
+                theme, saved,
+                "display corrections must not rewrite theme documents"
+            );
+        }
+    }
+
+    #[test]
+    fn lyrics_follow_composited_note_colors_and_selection_preserves_palette() {
+        for preset in ThemePreset::ALL {
+            let mut theme = ThemeConfig::from_preset(preset);
+            assert_eq!(
+                theme.note_selected_stroke_c32(),
+                theme.c32(theme.note_selected_stroke)
+            );
+            for opacity in [0.0, 0.35, 0.7, 1.0] {
+                theme.note_opacity = opacity;
+                for selected in [false, true] {
+                    let fill = if selected {
+                        theme.note_selected_fill_c32()
+                    } else {
+                        theme.note_fill_c32()
+                    };
+                    let text = theme.note_lyric_color(selected);
+                    for row in [theme.bg_row_white_key, theme.bg_row_black_key] {
+                        assert!(
+                            contrast_ratio_rgb(
+                                [text.r(), text.g(), text.b()],
+                                composite_rgb(fill, row)
+                            ) >= 4.5,
+                            "{preset:?}, selected={selected}, opacity={opacity}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn preset_primary_text_keeps_readable_surface_contrast() {
         for preset in ThemePreset::ALL {
             let theme = ThemeConfig::from_preset(preset);
@@ -1300,9 +1524,17 @@ mod tests {
         for preset in ThemePreset::ALL {
             let theme = ThemeConfig::from_preset(preset);
             let normal_lyric_c32 = theme.note_lyric_color(false);
-            let normal_lyric_rgb = [normal_lyric_c32.r(), normal_lyric_c32.g(), normal_lyric_c32.b()];
+            let normal_lyric_rgb = [
+                normal_lyric_c32.r(),
+                normal_lyric_c32.g(),
+                normal_lyric_c32.b(),
+            ];
             let selected_lyric_c32 = theme.note_lyric_color(true);
-            let selected_lyric_rgb = [selected_lyric_c32.r(), selected_lyric_c32.g(), selected_lyric_c32.b()];
+            let selected_lyric_rgb = [
+                selected_lyric_c32.r(),
+                selected_lyric_c32.g(),
+                selected_lyric_c32.b(),
+            ];
 
             let ratio_normal = contrast_ratio_rgb(normal_lyric_rgb, theme.note_fill);
             assert!(

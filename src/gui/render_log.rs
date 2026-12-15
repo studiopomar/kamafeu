@@ -58,6 +58,7 @@ impl KamafeuStudioApp {
                 .with_inner_size([780.0, 520.0])
                 .with_min_inner_size([500.0, 320.0]),
             |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let is_rendering = self.render_progress < 1.0 || self.render_rx.is_some() || self.export_in_progress;
 
@@ -160,6 +161,91 @@ impl KamafeuStudioApp {
                             }
                         });
                     }
+
+                    if let Some(render_state) = self
+                        .project
+                        .render_state
+                        .as_ref()
+                        .filter(|state| !state.chunks.is_empty())
+                        .cloned()
+                    {
+                        let mut retry_single_idx: Option<usize> = None;
+                        let mut retry_all_invalid = false;
+                        let invalid_count = render_state
+                            .chunks
+                            .iter()
+                            .filter(|c| c.status != "ready")
+                            .count();
+                        ui.collapsing(
+                            lang.tr("Estado salvo do último render", "Saved state of last render"),
+                            |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(format!(
+                                        "Transporte: {} · geração {} · {:.0} ms",
+                                        render_state.scheduler_state,
+                                        render_state.scheduler_generation,
+                                        render_state.scheduler_played_ms,
+                                    ));
+                                    if invalid_count > 0
+                                        && ui
+                                            .small_button(lang.tr(
+                                                "Retomar chunks pendentes/falhos",
+                                                "Resume pending/failed chunks",
+                                            ))
+                                            .clicked()
+                                    {
+                                        retry_all_invalid = true;
+                                    }
+                                });
+                                for chunk in &render_state.chunks {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let status_color = match chunk.status.as_str() {
+                                            "ready" => self.config.theme.success_c32(),
+                                            "failed" => ui.visuals().error_fg_color,
+                                            _ => ui.visuals().warn_fg_color,
+                                        };
+                                        ui.label(format!(
+                                            "#{} · {:.0}–{:.0} ms",
+                                            chunk.index, chunk.start_ms, chunk.end_ms
+                                        ));
+                                        ui.label(
+                                            egui::RichText::new(&chunk.status)
+                                                .strong()
+                                                .color(status_color),
+                                        );
+                                        if chunk.is_final {
+                                            ui.label(lang.tr("final", "final"));
+                                        }
+                                        if let Some(error) = &chunk.error {
+                                            ui.colored_label(
+                                                ui.visuals().error_fg_color,
+                                                error,
+                                            );
+                                        }
+                                        if chunk.status != "ready"
+                                            && ui
+                                                .small_button(
+                                                    lang.tr("Repetir chunk", "Retry chunk"),
+                                                )
+                                                .clicked()
+                                        {
+                                            retry_single_idx = Some(chunk.index);
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                        if retry_all_invalid {
+                            self.retry_all_invalid_saved_chunks();
+                        } else if let Some(idx) = retry_single_idx {
+                            self.retry_saved_progressive_chunk(idx);
+                        }
+                    }
+
+                    ui.small(
+                        egui::RichText::new(self.frame_telemetry.summary_line())
+                            .color(self.config.theme.text_muted_c32()),
+                    );
 
                     ui.add_space(4.0);
 

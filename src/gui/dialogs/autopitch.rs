@@ -6,6 +6,7 @@ impl KamafeuStudioApp {
         if self.autopitch_window_open {
             let mut is_open = self.autopitch_window_open;
             let mut trigger_apply = false;
+            let mut trigger_onnx = false;
             let mut trigger_close = false;
             let lang = self.config.language;
 
@@ -19,6 +20,7 @@ impl KamafeuStudioApp {
                     .with_inner_size([620.0, 650.0])
                     .with_min_inner_size([520.0, 460.0]),
                 |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
                     egui::CentralPanel::default().show(ctx, |ui| {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -317,6 +319,12 @@ impl KamafeuStudioApp {
 
                                 // --- BOTÕES DE AÇÃO ---
                                 ui.horizontal(|ui| {
+                                    if ui.button(lang.tr("Gerar tuning com ONNX (UtauV)", "Generate tuning with ONNX (UtauV)"))
+                                        .on_hover_text(lang.tr("Usa o modelo ONNX do UtauV e mantém o AutoPitch por estilo disponível.", "Uses the UtauV ONNX model and keeps style-based AutoPitch available."))
+                                        .clicked() {
+                                        trigger_onnx = true;
+                                        trigger_close = true;
+                                    }
                                     if ui.button(lang.tr("Cancelar", "Cancel")).clicked() {
                                         trigger_close = true;
                                     }
@@ -352,6 +360,9 @@ impl KamafeuStudioApp {
 
             if trigger_apply {
                 self.apply_autopitch();
+            }
+            if trigger_onnx {
+                self.apply_autopitch_onnx();
             }
 
             self.autopitch_window_open = is_open;

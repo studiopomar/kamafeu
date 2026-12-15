@@ -396,6 +396,7 @@ impl KamafeuStudioApp {
                 .with_inner_size([980.0, 720.0])
                 .with_min_inner_size([800.0, 560.0]),
             |ctx, _class| {
+                    crate::gui::history::normalize_text_history_shortcuts(ctx);
                 egui::CentralPanel::default()
                     .frame(Frame::none().fill(ctx.style().visuals.window_fill()).inner_margin(Margin::same(12.0)))
                     .show(ctx, |ui| {

@@ -1,7 +1,7 @@
 use crate::gui::piano_roll::PianoRollState;
 use crate::gui::theme::ThemeConfig;
 use crate::oto::Voicebank;
-use crate::project::model::UNote;
+use crate::project::model::{UNote, UPhonemeOverride};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 
 fn finite_or_zero(value: f64) -> f64 {
@@ -9,6 +9,119 @@ fn finite_or_zero(value: f64) -> f64 {
         value
     } else {
         0.0
+    }
+}
+
+pub fn default_consonant_ms_for_lyric(lyric: &str, duration_ms: f64) -> f64 {
+    let trimmed = lyric.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("r")
+        || trimmed == "+"
+        || trimmed.starts_with("+ ")
+        || trimmed == "-"
+    {
+        return 0.0;
+    }
+    (duration_ms.max(20.0) * 0.22).clamp(18.0, 85.0)
+}
+
+pub fn resolved_consonant_timing_ms(note: &UNote, oto_consonant_ms: f64) -> (f64, f64) {
+    let base_raw = if oto_consonant_ms.is_finite() && oto_consonant_ms > 0.0 {
+        oto_consonant_ms
+    } else {
+        default_consonant_ms_for_lyric(&note.lyric, note.duration_ms)
+    };
+    if base_raw <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let scale =
+        crate::phonemizer::consonant_velocity_time_scale(note.expressions.consonant_velocity);
+    let base_ms = base_raw * scale;
+    let offset_ms = finite_or_zero(note.expressions.consonant_timing_offset_ms);
+    let max_ms = (note.duration_ms.max(20.0) * 0.92).max(10.0);
+    let min_ms = 5.0_f64.min(max_ms);
+    // Negative offsets lengthen the consonant and delay the vowel; positive
+    // offsets shorten the consonant and bring the vowel in sooner.
+    let active_ms = (base_ms - offset_ms).clamp(min_ms, max_ms);
+    (base_ms, active_ms)
+}
+
+pub fn apply_consonant_timing_drag(
+    note: &mut UNote,
+    oto_consonant_ms: f64,
+    initial_offset_ms: f64,
+    delta_ms: f64,
+) -> f64 {
+    let (base_ms, _) = resolved_consonant_timing_ms(note, oto_consonant_ms);
+    if base_ms <= 0.0 {
+        return 0.0;
+    }
+    let max_ms = (note.duration_ms.max(20.0) * 0.92).max(10.0);
+    let min_ms = 5.0_f64.min(max_ms);
+    let min_offset = (base_ms - max_ms).min(0.0);
+    let max_offset = (base_ms - min_ms).max(0.0);
+    let new_offset = (initial_offset_ms + delta_ms)
+        .clamp(min_offset, max_offset)
+        .clamp(-500.0, 500.0);
+    note.expressions.consonant_timing_offset_ms = new_offset;
+    base_ms - new_offset
+}
+
+fn cached_subphonemes(
+    cached: &[crate::gui::piano_roll::state::CachedPhoneme],
+) -> Vec<(String, f64, f64)> {
+    cached
+        .iter()
+        .map(|phone| {
+            let position = finite_or_zero(phone.relative_position_ms);
+            let duration = finite_or_zero(phone.duration_ms).max(0.0);
+            (phone.alias.clone(), position, duration)
+        })
+        .collect()
+}
+
+fn explicit_phoneme_parts(lyric: &str) -> Vec<&str> {
+    lyric
+        .trim()
+        .split(['.', ';', ',', '|', '/'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+fn apply_phoneme_alias_edit(note: &mut UNote, index: usize, alias: &str, cached_count: usize) {
+    let separator = ['.', ';', ',', '|', '/']
+        .into_iter()
+        .find(|separator| note.lyric.contains(*separator));
+    if let Some(separator) = separator {
+        let mut parts: Vec<String> = note
+            .lyric
+            .split(separator)
+            .map(|part| part.trim().to_owned())
+            .collect();
+        if index < parts.len() {
+            parts[index] = alias.to_owned();
+            note.lyric = parts.join(&separator.to_string());
+            return;
+        }
+    }
+
+    if cached_count > 0 && index < cached_count {
+        if let Some(item) = note
+            .phoneme_overrides
+            .iter_mut()
+            .find(|item| item.index == index)
+        {
+            item.phoneme = Some(alias.to_owned());
+        } else {
+            note.phoneme_overrides.push(UPhonemeOverride {
+                index,
+                phoneme: Some(alias.to_owned()),
+                ..UPhonemeOverride::default()
+            });
+        }
+    } else {
+        note.lyric = alias.to_owned();
     }
 }
 
@@ -25,7 +138,6 @@ pub fn draw_phoneme_ruler(
     bpm: f64,
     on_before_change: &mut dyn FnMut(),
     on_note_changed: &mut dyn FnMut(),
-    on_edit_oto_alias: &mut dyn FnMut(&str, &str),
 ) {
     if !state.show_phoneme_ruler || state.is_maximized {
         return;
@@ -114,6 +226,12 @@ pub fn draw_phoneme_ruler(
 
                 if !is_primary_down {
                     state.is_edge_autoscrolling = false;
+                    if state
+                        .dragging_phoneme_handle
+                        .is_some_and(|(_, kind, _, _)| kind == 2)
+                    {
+                        state.phoneme_cache_hash = 0;
+                    }
                     if state.dragging_phoneme_handle.is_some()
                         || state.dragging_subphoneme_boundary.is_some()
                         || state.dragging_diffsinger_phone_onset.is_some()
@@ -312,55 +430,9 @@ pub fn draw_phoneme_ruler(
                     let subphonemes: Vec<(String, f64, f64)> =
                         if let Some(cached) = state.note_phonemes_cache.get(note_index) {
                             if !cached.is_empty() {
-                                let count = cached.len();
-                                let mut cur_offset = if cached[0].relative_position_ms.is_finite() {
-                                    cached[0].relative_position_ms.max(0.0)
-                                } else {
-                                    0.0
-                                };
-                                let has_custom = note.phoneme_durations_ms.len() == count;
-                                let authored_sum: f64 = if has_custom {
-                                    note.phoneme_durations_ms.iter().sum()
-                                } else {
-                                    0.0
-                                };
-                                let scale = if has_custom
-                                    && authored_sum > 0.0
-                                    && (authored_sum - note.duration_ms).abs() > 2.0
-                                {
-                                    note_duration_ms / authored_sum
-                                } else {
-                                    1.0
-                                };
-
-                                cached
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(idx, phone)| {
-                                        let dur = if has_custom {
-                                            (if note.phoneme_durations_ms[idx].is_finite() {
-                                                note.phoneme_durations_ms[idx].max(0.0)
-                                            } else {
-                                                0.0
-                                            }) * scale
-                                        } else {
-                                            if phone.duration_ms.is_finite() {
-                                                phone.duration_ms.max(0.0)
-                                            } else {
-                                                0.0
-                                            }
-                                        };
-                                        let pos = cur_offset;
-                                        cur_offset += dur;
-                                        (phone.alias.clone(), pos, dur)
-                                    })
-                                    .collect()
+                                cached_subphonemes(cached)
                             } else {
-                                let manual_parts: Vec<&str> = lyric_trimmed
-                                    .split(['.', ';', ',', '|', '/'])
-                                    .map(str::trim)
-                                    .filter(|part| !part.is_empty())
-                                    .collect();
+                                let manual_parts = explicit_phoneme_parts(&lyric_trimmed);
                                 if manual_parts.len() > 1 {
                                     let durs = note.resolved_phoneme_durations(manual_parts.len());
                                     let mut cur_pos = 0.0;
@@ -378,11 +450,7 @@ pub fn draw_phoneme_ruler(
                                 }
                             }
                         } else {
-                            let manual_parts: Vec<&str> = lyric_trimmed
-                                .split(['.', ';', ',', '|', '/'])
-                                .map(str::trim)
-                                .filter(|part| !part.is_empty())
-                                .collect();
+                            let manual_parts = explicit_phoneme_parts(&lyric_trimmed);
                             if manual_parts.len() > 1 {
                                 let durs = note.resolved_phoneme_durations(manual_parts.len());
                                 let mut cur_pos = 0.0;
@@ -399,6 +467,7 @@ pub fn draw_phoneme_ruler(
                                 vec![(lyric_trimmed.clone(), 0.0, note_duration_ms)]
                             }
                         };
+                    let can_edit_manual_split = explicit_phoneme_parts(&lyric_trimmed).len() > 1;
 
                     let oto_consonant = finite_or_zero(
                         state
@@ -426,10 +495,8 @@ pub fn draw_phoneme_ruler(
                         note.expressions.consonant_velocity,
                     );
 
-                    let base_consonant_ms = oto_consonant * consonant_v_scale;
-                    let active_consonant_ms = (base_consonant_ms
-                        + finite_or_zero(note.expressions.consonant_timing_offset_ms))
-                    .clamp(0.0, note_duration_ms.max(10.0) * 0.95);
+                    let (base_consonant_ms, active_consonant_ms) =
+                        resolved_consonant_timing_ms(note, oto_consonant);
 
                     let base_preutter_ms = oto_preutter * consonant_v_scale;
                     let active_preutter_ms = (base_preutter_ms
@@ -495,7 +562,6 @@ pub fn draw_phoneme_ruler(
                         theme.c32_alpha(theme.note_stroke, 0.62)
                     };
 
-                    let attack_start_x = preutter_x;
                     let attack_end_x = overlap_x.max(preutter_x);
 
                     // The legacy aggregate note envelope and its auxiliary
@@ -631,8 +697,17 @@ pub fn draw_phoneme_ruler(
                                         });
                                     let mut is_hover = false;
                                     if let Some(cursor_pos) = pointer_pos {
-                                        is_hover = (cursor_pos.x - clamped_x).abs() <= 10.0
-                                            && (cursor_pos.y - pos.y).abs() <= 10.0;
+                                        // The consonant boundary is a timing control, so
+                                        // make its whole vertical guide easy to grab. The
+                                        // other anchors remain small point handles.
+                                        is_hover = (cursor_pos.x - clamped_x).abs()
+                                            <= if kind == 2 { 8.0 } else { 10.0 }
+                                            && if kind == 2 {
+                                                cursor_pos.y >= y_top - 2.0
+                                                    && cursor_pos.y <= y_bottom + 2.0
+                                            } else {
+                                                (cursor_pos.y - pos.y).abs() <= 10.0
+                                            };
                                     }
                                     let active = is_hover || is_dragging_this;
                                     let node_stroke_color = if active {
@@ -737,24 +812,6 @@ pub fn draw_phoneme_ruler(
                                 active_overlap_ms, note.expressions.overlap_offset_ms
                             ),
                         );
-
-                        // 3. Ponto de Limite de Consoante (Transição de Consoante/Vogal)
-                        if consonant_x > attack_start_x + 1.0 {
-                            draw_anchor_handle(
-                                Pos2::new(consonant_x, y_top),
-                                2,
-                                if is_selected {
-                                    theme.accent_c32()
-                                } else {
-                                    theme.note_stroke_c32()
-                                },
-                                &format!(
-                                    "Consoante: {:.1}ms ({:+.0}ms)",
-                                    active_consonant_ms,
-                                    note.expressions.consonant_timing_offset_ms
-                                ),
-                            );
-                        }
 
                         // 4. Ponto de Início da Nota (Onset)
                         if (preutter_x - x_start).abs() > 4.0 {
@@ -1479,21 +1536,6 @@ pub fn draw_phoneme_ruler(
 
                                 let pill_id = ui.id().with(("subphoneme_pill", note_index, index));
                                 let pill_resp = ui.interact(pill_rect, pill_id, Sense::click());
-                                let alias_for_copaiba = copaiba_editable_alias(label);
-                                let pitch_for_copaiba = note.pitch.clone();
-                                if pill_resp.clicked() {
-                                    state.selected_copaiba_alias = alias_for_copaiba.map(|alias| {
-                                        (alias.to_string(), pitch_for_copaiba.clone())
-                                    });
-                                }
-                                if let Some(alias) = alias_for_copaiba {
-                                    pill_resp.context_menu(|ui| {
-                                        if ui.button("Editar no editor do banco").clicked() {
-                                            on_edit_oto_alias(alias, &pitch_for_copaiba);
-                                            ui.close_menu();
-                                        }
-                                    });
-                                }
                                 if !was_editing_phoneme && pill_resp.double_clicked() {
                                     state.editing_phoneme_index = Some((note_index, index));
                                     state.phoneme_buffer = label.clone();
@@ -1667,6 +1709,7 @@ pub fn draw_phoneme_ruler(
                                     }
 
                                     if is_escape {
+                                        text_resp.surrender_focus();
                                         state.editing_phoneme_index = None;
                                     } else if is_enter
                                         || is_clicked_outside
@@ -1674,6 +1717,7 @@ pub fn draw_phoneme_ruler(
                                     {
                                         let new_text = state.phoneme_buffer.trim().to_string();
                                         commit_phoneme_edit = Some((note_index, index, new_text));
+                                        text_resp.surrender_focus();
                                         state.editing_phoneme_index = None;
                                     }
                                 } else {
@@ -1748,16 +1792,20 @@ pub fn draw_phoneme_ruler(
                                         Pos2::new(boundary_x - 9.0, y_top - 2.0),
                                         Pos2::new(boundary_x + 9.0, y_bottom + 2.0),
                                     );
-                                    let separator_response = ui.interact(
-                                        separator_hit_rect,
-                                        ui.id().with((
-                                            "subphoneme_boundary",
-                                            note_index,
-                                            boundary_index,
-                                        )),
-                                        Sense::drag(),
-                                    );
-                                    let is_hovered = separator_response.hovered();
+                                    let separator_response = (!is_diffsinger).then(|| {
+                                        ui.interact(
+                                            separator_hit_rect,
+                                            ui.id().with((
+                                                "subphoneme_boundary",
+                                                note_index,
+                                                boundary_index,
+                                            )),
+                                            Sense::click_and_drag(),
+                                        )
+                                    });
+                                    let is_hovered = separator_response
+                                        .as_ref()
+                                        .is_some_and(|response| response.hovered());
                                     let is_dragging = state
                                         .dragging_subphoneme_boundary
                                         .is_some_and(|(drag_note, drag_boundary, _, _)| {
@@ -1803,34 +1851,63 @@ pub fn draw_phoneme_ruler(
                                                 Pos2::new(boundary_x, y_top - 4.0),
                                                 egui::Align2::CENTER_BOTTOM,
                                                 format!(
-                                                    "Divisão: {:.0}ms (arraste para ajustar)",
+                                                    "Divisão: {:.0}ms (arraste para esticar)",
                                                     boundary_offset_ms
                                                 ),
                                                 egui::FontId::proportional(10.0),
                                                 theme.text_primary_c32(),
                                             );
-                                            if separator_response
-                                                .drag_started_by(egui::PointerButton::Primary)
-                                            {
+                                            if separator_response.as_ref().is_some_and(|response| {
+                                                response
+                                                    .drag_started_by(egui::PointerButton::Primary)
+                                            }) {
                                                 on_before_change();
-                                                if note.phoneme_durations_ms.len()
-                                                    != subphonemes.len()
-                                                {
-                                                    note.phoneme_durations_ms =
-                                                        subphonemes.iter().map(|s| s.2).collect();
-                                                }
-                                                let init_left_dur = note
-                                                    .phoneme_durations_ms
-                                                    .get(boundary_index - 1)
-                                                    .copied()
-                                                    .unwrap_or(50.0);
+                                                let init_val = if can_edit_manual_split {
+                                                    if note.phoneme_durations_ms.len()
+                                                        != subphonemes.len()
+                                                    {
+                                                        note.phoneme_durations_ms = subphonemes
+                                                            .iter()
+                                                            .map(|s| s.2)
+                                                            .collect();
+                                                    }
+                                                    note.phoneme_durations_ms
+                                                        .get(boundary_index - 1)
+                                                        .copied()
+                                                        .unwrap_or(50.0)
+                                                } else {
+                                                    note.phoneme_overrides
+                                                        .iter()
+                                                        .find(|item| item.index == boundary_index)
+                                                        .and_then(|item| item.offset_ms)
+                                                        .filter(|v| v.is_finite())
+                                                        .unwrap_or(0.0)
+                                                };
                                                 state.dragging_subphoneme_boundary = Some((
                                                     note_index,
                                                     boundary_index,
                                                     pos.x + timeline_scroll_x,
-                                                    init_left_dur,
+                                                    init_val,
                                                 ));
                                                 state.selected_note_index = Some(note_index);
+                                            }
+                                            if separator_response.as_ref().is_some_and(|response| {
+                                                response.secondary_clicked()
+                                                    || response.double_clicked()
+                                            }) {
+                                                on_before_change();
+                                                if can_edit_manual_split {
+                                                    note.phoneme_durations_ms.clear();
+                                                } else if let Some(item) = note
+                                                    .phoneme_overrides
+                                                    .iter_mut()
+                                                    .find(|item| item.index == boundary_index)
+                                                {
+                                                    item.offset_ms = None;
+                                                }
+                                                state.phoneme_cache_hash = 0;
+                                                state.continuous_edit_dirty = true;
+                                                on_note_changed();
                                             }
                                         }
                                     }
@@ -1893,22 +1970,6 @@ pub fn draw_phoneme_ruler(
                         let is_editing_this = state.editing_phoneme_index == Some((note_index, 0));
                         let pill_id = ui.id().with(("phoneme_pill_single", note_index));
                         let pill_resp = ui.interact(pill_rect, pill_id, Sense::click());
-                        let alias_for_copaiba = subphonemes
-                            .first()
-                            .and_then(|(label, _, _)| copaiba_editable_alias(label));
-                        let pitch_for_copaiba = note.pitch.clone();
-                        if pill_resp.clicked() {
-                            state.selected_copaiba_alias = alias_for_copaiba
-                                .map(|alias| (alias.to_string(), pitch_for_copaiba.clone()));
-                        }
-                        if let Some(alias) = alias_for_copaiba {
-                            pill_resp.context_menu(|ui| {
-                                if ui.button("Editar no editor do banco").clicked() {
-                                    on_edit_oto_alias(alias, &pitch_for_copaiba);
-                                    ui.close_menu();
-                                }
-                            });
-                        }
                         if !was_editing_phoneme && pill_resp.double_clicked() {
                             state.editing_phoneme_index = Some((note_index, 0));
                             state.phoneme_buffer = lyric_trimmed.clone();
@@ -2077,10 +2138,12 @@ pub fn draw_phoneme_ruler(
                             }
 
                             if is_escape {
+                                text_resp.surrender_focus();
                                 state.editing_phoneme_index = None;
                             } else if is_enter || is_clicked_outside || text_resp.lost_focus() {
                                 let new_text = state.phoneme_buffer.trim().to_string();
                                 commit_phoneme_edit = Some((note_index, 0, new_text));
+                                text_resp.surrender_focus();
                                 state.editing_phoneme_index = None;
                             }
                         } else {
@@ -2116,6 +2179,173 @@ pub fn draw_phoneme_ruler(
                         }
                     }
 
+                    // Interactive Consonant Timing Control (stretching/compressing consonant length by click & drag)
+                    if !is_plus
+                        && !is_diffsinger
+                        && active_consonant_ms > 0.0
+                        && consonant_x > x_start + 2.0
+                        && consonant_x < x_end - 2.0
+                    {
+                        let vis_left = x_start.max(strip_rect.min.x);
+                        let vis_right = consonant_x.min(strip_rect.max.x);
+                        if vis_right > vis_left + 1.0 {
+                            let c_rect = Rect::from_min_max(
+                                Pos2::new(vis_left, y_top + 1.0),
+                                Pos2::new(vis_right, y_bottom - 1.0),
+                            );
+                            painter.rect_filled(
+                                c_rect,
+                                Rounding::ZERO,
+                                theme.c32_alpha(
+                                    theme.accent_color,
+                                    if is_selected { 0.16 } else { 0.10 },
+                                ),
+                            );
+                        }
+                        if consonant_x >= strip_rect.min.x - 8.0
+                            && consonant_x <= strip_rect.max.x + 8.0
+                        {
+                            let clamped_cx = consonant_x.clamp(strip_rect.min.x, strip_rect.max.x);
+                            let base_cx = (x_start
+                                + (base_consonant_ms * px_per_ms) as f32)
+                                .clamp(strip_rect.min.x, strip_rect.max.x);
+                            if (base_cx - clamped_cx).abs() > 1.0 {
+                                let adjustment_color = if active_consonant_ms < base_consonant_ms {
+                                    ui.visuals().warn_fg_color
+                                } else {
+                                    theme.accent_c32()
+                                };
+                                let delta_rect = Rect::from_min_max(
+                                    Pos2::new(base_cx.min(clamped_cx), y_top + 1.0),
+                                    Pos2::new(base_cx.max(clamped_cx), y_bottom - 1.0),
+                                );
+                                painter.rect_filled(
+                                    delta_rect,
+                                    Rounding::ZERO,
+                                    adjustment_color.linear_multiply(0.28),
+                                );
+                                painter.line_segment(
+                                    [
+                                        Pos2::new(base_cx, y_top + 2.0),
+                                        Pos2::new(base_cx, y_bottom - 2.0),
+                                    ],
+                                    Stroke::new(
+                                        1.0_f32,
+                                        theme.text_muted_c32().linear_multiply(0.85),
+                                    ),
+                                );
+                            }
+                            let handle_hit = Rect::from_min_max(
+                                Pos2::new(clamped_cx - 7.0, y_top - 2.0),
+                                Pos2::new(clamped_cx + 7.0, y_bottom + 2.0),
+                            );
+                            let handle_resp = ui.interact(
+                                handle_hit,
+                                ui.id().with(("consonant_timing_handle", note_index)),
+                                Sense::click_and_drag(),
+                            );
+                            let is_dragging_this = state.dragging_phoneme_handle.is_some_and(
+                                |(d_note, d_kind, _, _)| d_note == note_index && d_kind == 2,
+                            );
+                            let is_hover = handle_resp.hovered()
+                                || pointer_pos.is_some_and(|pos| handle_hit.contains(pos));
+                            let active = is_hover || is_dragging_this;
+                            let bar_color = if active {
+                                theme.accent_c32()
+                            } else if note.expressions.consonant_timing_offset_ms.abs() > 0.5 {
+                                theme.c32_alpha(theme.accent_color, 0.88)
+                            } else {
+                                theme.c32_alpha(theme.note_stroke, 0.72)
+                            };
+                            painter.line_segment(
+                                [
+                                    Pos2::new(clamped_cx, y_top),
+                                    Pos2::new(clamped_cx, y_bottom),
+                                ],
+                                Stroke::new(if active { 2.6_f32 } else { 1.5_f32 }, bar_color),
+                            );
+                            let mid_y = (y_top + y_bottom) * 0.5;
+                            painter.circle(
+                                Pos2::new(clamped_cx, mid_y),
+                                if active { 4.8 } else { 3.4 },
+                                if active {
+                                    bar_color
+                                } else {
+                                    ui.visuals().panel_fill
+                                },
+                                Stroke::new(1.4_f32, bar_color),
+                            );
+                            if active {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                let tooltip = format!(
+                                    "Consoante: {:.0}ms | base: {:.0}ms | ajuste: {:+.0}ms · {}",
+                                    active_consonant_ms,
+                                    base_consonant_ms,
+                                    note.expressions.consonant_timing_offset_ms,
+                                    if note.expressions.consonant_timing_offset_ms < 0.0 {
+                                        "estende"
+                                    } else if note.expressions.consonant_timing_offset_ms > 0.0 {
+                                        "encurta"
+                                    } else {
+                                        "padrão"
+                                    }
+                                );
+                                let text_shape = painter.layout_no_wrap(
+                                    tooltip,
+                                    egui::FontId::proportional(10.0),
+                                    theme.text_primary_c32(),
+                                );
+                                let pill_rect = Rect::from_center_size(
+                                    Pos2::new(clamped_cx, strip_rect.min.y + 10.0),
+                                    Vec2::new(text_shape.size().x + 12.0, 16.0),
+                                );
+                                painter.rect_filled(
+                                    pill_rect,
+                                    Rounding::same(4.0),
+                                    ui.visuals().panel_fill.linear_multiply(235.0 / 255.0),
+                                );
+                                painter.rect_stroke(
+                                    pill_rect,
+                                    Rounding::same(4.0),
+                                    Stroke::new(1.0_f32, bar_color),
+                                );
+                                painter.galley(
+                                    Pos2::new(
+                                        pill_rect.center().x - text_shape.size().x * 0.5,
+                                        pill_rect.center().y - text_shape.size().y * 0.5,
+                                    ),
+                                    text_shape,
+                                    theme.text_primary_c32(),
+                                );
+                                if (handle_resp.drag_started_by(egui::PointerButton::Primary)
+                                    || (is_hover && is_primary_down))
+                                    && state.dragging_phoneme_handle.is_none()
+                                    && state.dragging_subphoneme_boundary.is_none()
+                                    && state.dragging_phoneme_envelope_pt.is_none()
+                                {
+                                    on_before_change();
+                                    let init_timeline_x = pointer_pos
+                                        .map(|p| p.x + timeline_scroll_x)
+                                        .unwrap_or(clamped_cx + timeline_scroll_x);
+                                    state.dragging_phoneme_handle = Some((
+                                        note_index,
+                                        2,
+                                        init_timeline_x,
+                                        note.expressions.consonant_timing_offset_ms,
+                                    ));
+                                    state.selected_note_index = Some(note_index);
+                                }
+                                if handle_resp.secondary_clicked() || handle_resp.double_clicked() {
+                                    on_before_change();
+                                    note.expressions.consonant_timing_offset_ms = 0.0;
+                                    state.phoneme_cache_hash = 0;
+                                    state.continuous_edit_dirty = true;
+                                    on_note_changed();
+                                }
+                            }
+                        }
+                    }
+
                     if let Some((drag_idx, drag_kind, init_x, init_val)) =
                         state.dragging_phoneme_handle
                     {
@@ -2142,8 +2372,12 @@ pub fn draw_phoneme_ruler(
                                             overlap - base_overlap_ms;
                                     }
                                     2 => {
-                                        note.expressions.consonant_timing_offset_ms =
-                                            (init_val + delta_ms).clamp(-500.0, 500.0);
+                                        apply_consonant_timing_drag(
+                                            note,
+                                            oto_consonant,
+                                            init_val,
+                                            delta_ms,
+                                        );
                                     }
                                     3 => {
                                         let new_pos = (init_val + delta_ms).max(0.0);
@@ -2213,24 +2447,49 @@ pub fn draw_phoneme_ruler(
                         }
                     }
 
-                    if let Some((drag_idx, boundary, init_x, init_left_dur)) =
+                    if let Some((drag_idx, boundary, init_x, init_val)) =
                         state.dragging_subphoneme_boundary
                     {
-                        if drag_idx == note_index
-                            && boundary > 0
-                            && boundary < note.phoneme_durations_ms.len()
-                        {
+                        if drag_idx == note_index && boundary > 0 && boundary < subphonemes.len() {
                             if let Some(pos) = pointer_pos {
                                 let delta_px = (pos.x + timeline_scroll_x) - init_x;
                                 let delta_ms = delta_px as f64 / px_per_ms;
-                                let pair_total = note.phoneme_durations_ms[boundary - 1]
-                                    + note.phoneme_durations_ms[boundary];
-                                let min_dur = 15.0f64.min(pair_total / 2.0);
-                                let new_left =
-                                    (init_left_dur + delta_ms).clamp(min_dur, pair_total - min_dur);
-                                note.phoneme_durations_ms[boundary - 1] = new_left;
-                                note.phoneme_durations_ms[boundary] = pair_total - new_left;
-                                state.continuous_edit_dirty = true;
+                                if can_edit_manual_split
+                                    && boundary < note.phoneme_durations_ms.len()
+                                {
+                                    let pair_total = note.phoneme_durations_ms[boundary - 1]
+                                        + note.phoneme_durations_ms[boundary];
+                                    let min_dur = 15.0f64.min(pair_total / 2.0);
+                                    let new_left =
+                                        (init_val + delta_ms).clamp(min_dur, pair_total - min_dur);
+                                    note.phoneme_durations_ms[boundary - 1] = new_left;
+                                    note.phoneme_durations_ms[boundary] = pair_total - new_left;
+                                    state.phoneme_cache_hash = 0;
+                                    state.continuous_edit_dirty = true;
+                                } else if !can_edit_manual_split {
+                                    let prev_dur = subphonemes[boundary - 1].2;
+                                    let curr_dur = subphonemes[boundary].2;
+                                    let min_delta = -(prev_dur - 15.0).max(0.0);
+                                    let max_delta = (curr_dur - 15.0).max(0.0);
+                                    let new_offset = (init_val
+                                        + delta_ms.clamp(min_delta, max_delta))
+                                    .clamp(-500.0, 500.0);
+                                    if let Some(item) = note
+                                        .phoneme_overrides
+                                        .iter_mut()
+                                        .find(|item| item.index == boundary)
+                                    {
+                                        item.offset_ms = Some(new_offset);
+                                    } else {
+                                        note.phoneme_overrides.push(UPhonemeOverride {
+                                            index: boundary,
+                                            offset_ms: Some(new_offset),
+                                            ..UPhonemeOverride::default()
+                                        });
+                                    }
+                                    state.phoneme_cache_hash = 0;
+                                    state.continuous_edit_dirty = true;
+                                }
                             }
                         }
                     }
@@ -2240,48 +2499,9 @@ pub fn draw_phoneme_ruler(
                     if !new_text.is_empty() && note_idx < notes.len() {
                         on_before_change();
                         let note = &mut notes[note_idx];
-
-                        let sep_char = if note.lyric.contains('.') {
-                            Some('.')
-                        } else if note.lyric.contains(';') {
-                            Some(';')
-                        } else if note.lyric.contains(',') {
-                            Some(',')
-                        } else if note.lyric.contains('|') {
-                            Some('|')
-                        } else if note.lyric.contains('/') {
-                            Some('/')
-                        } else {
-                            None
-                        };
-
-                        if let Some(sep) = sep_char {
-                            let mut parts: Vec<String> = note
-                                .lyric
-                                .split(sep)
-                                .map(|p| p.trim().to_string())
-                                .collect();
-                            if sub_idx < parts.len() {
-                                parts[sub_idx] = new_text;
-                                note.lyric = parts.join(&sep.to_string());
-                            } else {
-                                parts.push(new_text);
-                                note.lyric = parts.join(&sep.to_string());
-                            }
-                        } else {
-                            if let Some(cached) = state.note_phonemes_cache.get(note_idx) {
-                                if cached.len() > 1 && sub_idx < cached.len() {
-                                    let mut parts: Vec<String> =
-                                        cached.iter().map(|s| s.alias.clone()).collect();
-                                    parts[sub_idx] = new_text;
-                                    note.lyric = parts.join(".");
-                                } else {
-                                    note.lyric = new_text;
-                                }
-                            } else {
-                                note.lyric = new_text;
-                            }
-                        }
+                        let cached_count =
+                            state.note_phonemes_cache.get(note_idx).map_or(0, Vec::len);
+                        apply_phoneme_alias_edit(note, sub_idx, &new_text, cached_count);
 
                         state.phoneme_cache_hash = 0;
                         state.note_phonemes_cache.clear();
@@ -2293,19 +2513,95 @@ pub fn draw_phoneme_ruler(
         });
 }
 
-fn copaiba_editable_alias(alias: &str) -> Option<&str> {
-    let alias = alias.trim();
-    (!alias.is_empty() && alias != "+").then_some(alias)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::copaiba_editable_alias;
+    use super::{apply_phoneme_alias_edit, cached_subphonemes, explicit_phoneme_parts};
+    use crate::gui::piano_roll::state::CachedPhoneme;
+    use crate::project::model::UNote;
 
     #[test]
-    fn keeps_only_real_ruler_aliases_for_copaiba() {
-        assert_eq!(copaiba_editable_alias(" shi i "), Some("shi i"));
-        assert_eq!(copaiba_editable_alias("+"), None);
-        assert_eq!(copaiba_editable_alias("   "), None);
+    fn editing_generated_phoneme_adds_indexed_override_without_rewriting_lyric() {
+        let mut note = UNote::new("か", "C4", 0.0, 500.0);
+        note.phoneme_overrides
+            .push(crate::project::model::UPhonemeOverride {
+                index: 1,
+                volume: Some(125.0),
+                ..Default::default()
+            });
+
+        apply_phoneme_alias_edit(&mut note, 0, "e か", 2);
+
+        assert_eq!(note.lyric, "か");
+        assert_eq!(note.phoneme_overrides.len(), 2);
+        assert_eq!(note.phoneme_overrides[0].index, 1);
+        assert_eq!(note.phoneme_overrides[0].volume, Some(125.0));
+        assert_eq!(note.phoneme_overrides[1].index, 0);
+        assert_eq!(note.phoneme_overrides[1].phoneme.as_deref(), Some("e か"));
+    }
+
+    #[test]
+    fn editing_explicit_phoneme_keeps_segmented_lyric_editing() {
+        let mut note = UNote::new("a.か", "C4", 0.0, 500.0);
+        apply_phoneme_alias_edit(&mut note, 1, "e か", 2);
+        assert_eq!(note.lyric, "a.e か");
+        assert!(note.phoneme_overrides.is_empty());
+    }
+
+    #[test]
+    fn cached_phoneme_geometry_preserves_offsets_gaps_and_overlaps() {
+        let phones = [
+            CachedPhoneme {
+                alias: "VC".into(),
+                relative_position_ms: -35.0,
+                duration_ms: 35.0,
+                ..Default::default()
+            },
+            CachedPhoneme {
+                alias: "CV".into(),
+                relative_position_ms: 0.0,
+                duration_ms: 90.0,
+                ..Default::default()
+            },
+            CachedPhoneme {
+                alias: "tail".into(),
+                relative_position_ms: 110.0,
+                duration_ms: 20.0,
+                ..Default::default()
+            },
+        ];
+
+        let geometry = cached_subphonemes(&phones);
+        assert_eq!(geometry[0], ("VC".into(), -35.0, 35.0));
+        assert_eq!(geometry[1], ("CV".into(), 0.0, 90.0));
+        assert_eq!(geometry[2], ("tail".into(), 110.0, 20.0));
+    }
+
+    #[test]
+    fn only_explicitly_divided_lyrics_are_manual_parts() {
+        assert_eq!(explicit_phoneme_parts("a; VC; CV"), ["a", "VC", "CV"]);
+        assert_eq!(explicit_phoneme_parts("VC"), ["VC"]);
+    }
+
+    #[test]
+    fn consonant_timing_drag_stretches_and_clamps_within_note_duration() {
+        let mut note = UNote::new("ka", "C4", 0.0, 400.0);
+        let (base_ms, initial_active_ms) = super::resolved_consonant_timing_ms(&note, 80.0);
+        assert!((base_ms - 80.0).abs() < 1e-6);
+        assert!((initial_active_ms - 80.0).abs() < 1e-6);
+
+        // Dragging left to -45ms stretches the consonant from 80ms to 125ms.
+        let stretched_ms = super::apply_consonant_timing_drag(&mut note, 80.0, 0.0, -45.0);
+        assert!((stretched_ms - 125.0).abs() < 1e-6);
+        assert!((note.expressions.consonant_timing_offset_ms - -45.0).abs() < 1e-6);
+
+        // Dragging right shortens it and clamps the active length to 5ms.
+        let compressed_ms = super::apply_consonant_timing_drag(&mut note, 80.0, -45.0, 300.0);
+        assert!((compressed_ms - 5.0).abs() < 1e-6);
+        assert!((note.expressions.consonant_timing_offset_ms - 75.0).abs() < 1e-6);
+
+        // Dragging left beyond the note end clamps to 92% of note duration (368ms).
+        let max_ms = super::apply_consonant_timing_drag(&mut note, 80.0, 0.0, -500.0);
+        assert!((max_ms - 368.0).abs() < 1e-6);
+        assert!((note.expressions.consonant_timing_offset_ms - -288.0).abs() < 1e-6);
     }
 }

@@ -112,10 +112,6 @@ impl KamafeuStudioApp {
             });
 
             ui.separator();
-            if ui.button("Copaiba Voicebank Toolkit").clicked() {
-                self.copaiba_window_open = true;
-                ui.close_menu();
-            }
         });
     }
 }

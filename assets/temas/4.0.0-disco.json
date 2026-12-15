@@ -1,0 +1,171 @@
+{
+  "format": "kamafeu-theme",
+  "version": 1,
+  "name": "Disco Studio 4.0",
+  "theme": {
+    "accent_color": [
+      206,
+      136,
+      72
+    ],
+    "bg_canvas": [
+      20,
+      19,
+      18
+    ],
+    "bg_header": [
+      43,
+      40,
+      36
+    ],
+    "bg_keyboard_black": [
+      28,
+      26,
+      24
+    ],
+    "bg_keyboard_white": [
+      232,
+      222,
+      202
+    ],
+    "bg_panel": [
+      30,
+      28,
+      26
+    ],
+    "bg_row_black_key": [
+      23,
+      21,
+      20
+    ],
+    "bg_row_white_key": [
+      39,
+      36,
+      32
+    ],
+    "grid_line_bar": [
+      78,
+      67,
+      53
+    ],
+    "grid_line_sub": [
+      49,
+      44,
+      37
+    ],
+    "note_corner_radius": 3.0,
+    "note_fill": [
+      150,
+      82,
+      62
+    ],
+    "note_hover": [
+      175,
+      97,
+      69
+    ],
+    "note_opacity": 1.0,
+    "note_selected_fill": [
+      197,
+      151,
+      75
+    ],
+    "note_selected_stroke": [
+      250,
+      232,
+      194
+    ],
+    "note_stroke": [
+      205,
+      127,
+      92
+    ],
+    "note_stroke_width": 1.0,
+    "note_waveform_color": [
+      215,
+      201,
+      176
+    ],
+    "note_waveform_opacity": 0.36,
+    "panel_opacity": 1.0,
+    "pitch_anchor_color": [
+      240,
+      192,
+      107
+    ],
+    "pitch_curve_color": [
+      180,
+      148,
+      179
+    ],
+    "playhead_color": [
+      243,
+      190,
+      80
+    ],
+    "preset": "DiscoStudio",
+    "semantic": {
+      "danger": [
+        207,
+        112,
+        117
+      ],
+      "info": [
+        127,
+        163,
+        184
+      ],
+      "loop_region": [
+        151,
+        119,
+        170
+      ],
+      "marker": [
+        190,
+        150,
+        181
+      ],
+      "meter": [
+        126,
+        171,
+        137
+      ],
+      "success": [
+        126,
+        171,
+        137
+      ],
+      "warning": [
+        220,
+        164,
+        95
+      ],
+      "waveform": [
+        217,
+        135,
+        121
+      ],
+      "waveform_grid": [
+        151,
+        130,
+        139
+      ]
+    },
+    "text_muted": [
+      177,
+      164,
+      142
+    ],
+    "text_note_tag": [
+      255,
+      248,
+      234
+    ],
+    "text_primary": [
+      239,
+      231,
+      215
+    ],
+    "ui_corner_radius": 3.5
+  }
+}

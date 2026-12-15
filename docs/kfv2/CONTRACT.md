@@ -128,7 +128,7 @@ a persistent JSON sidecar; cached WAV data without matching metadata is
 discarded. Tainah's WORLD route reports analysis, synthesis, and coverage
 failures as errors; it does not switch to SOLA or pitch-preserving resize.
 KFV 2's explicit SOLA prototype never falls back to WORLD. A product reference backend remains undecided until the
-recording A/B spike is complete; see the [engine audit](docs/kfv2/engine-audit.md).
+recording A/B spike is complete; see the [engine audit](engine-audit.md).
 
 ## Validation
 

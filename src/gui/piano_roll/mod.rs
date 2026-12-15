@@ -1,14 +1,17 @@
 pub mod annotations;
+pub(crate) mod batch_tools;
 mod context_menu;
 #[cfg(test)]
 mod interaction_tests;
-mod minimap;
+pub(crate) mod minimap;
 pub(crate) use minimap::TimelinePlaybackStatus;
 mod navigation;
 mod note_properties;
 mod parameter_drawer;
 mod phoneme_cache;
+mod pitch_engine;
 mod processed_waveform;
+mod ruler;
 mod vibrato_button;
 use crate::dsp::pitch::{midi_to_freq, midi_to_note_name};
 use crate::dsp::pitch_bend::PitchBendSolver;
@@ -17,14 +20,14 @@ use crate::gui::types::{AutoScrollMode, EditTool, GridSnapOption, PitchSubTool};
 use crate::oto::Voicebank;
 use crate::project::model::{UNote, UPitchBendPoint, UProjectMarker, UProjectSection, UVoicePart};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+#[cfg(test)]
+use pitch_engine::append_base_pitch_segment;
+use pitch_engine::PendingPitchHandle;
 
 fn piano_roll_owns_pointer(ctx: &egui::Context, layer_id: egui::LayerId, pos: Pos2) -> bool {
     ctx.layer_id_at(pos) == Some(layer_id)
 }
 
-/// One fifth is intentionally reserved for deliberate imported pitch bends,
-/// but mouse editing should not let a tiny vertical miss jump an octave.
-const MAX_MANUAL_PITCH_CENTS: f64 = 2400.0;
 use std::collections::HashSet;
 pub mod grid;
 pub mod state;
@@ -33,17 +36,10 @@ pub use state::*;
 
 use crate::gui::theme::ThemeConfig;
 
-fn format_timeline_time(ms: f64) -> String {
-    let total_ms = ms.max(0.0).round() as u64;
-    let minutes = total_ms / 60_000;
-    let seconds = (total_ms / 1_000) % 60;
-    let millis = total_ms % 1_000;
-    format!("{minutes}:{seconds:02}.{millis:03}")
-}
-
 pub(crate) fn draw_piano_roll(
     ui: &mut egui::Ui,
     notes: &mut Vec<UNote>,
+    timbre_curve: Option<&mut Vec<crate::project::model::UTimbrePoint>>,
     secondary_parts: &[&UVoicePart],
     active_part_position_ms: f64,
     markers: &[UProjectMarker],
@@ -66,11 +62,11 @@ pub(crate) fn draw_piano_roll(
     )>,
     lang: crate::config::AppLanguage,
     playback: minimap::TimelinePlaybackStatus<'_>,
+    selected_resampler: &str,
     on_preview_freq: &mut dyn FnMut(f64),
     on_before_change: &mut dyn FnMut(),
     on_note_changed: &mut dyn FnMut(),
     on_playhead_scrubbed: &mut dyn FnMut(f64),
-    on_edit_oto_alias: &mut dyn FnMut(&str, &str),
 ) {
     let piano_roll_layer_id = ui.layer_id();
     let was_editing_lyric = state.editing_lyric_index.is_some();
@@ -116,6 +112,13 @@ pub(crate) fn draw_piano_roll(
     let timeline_scroll_x = state.horizontal_scroll_offset;
     let max_note_end_ms = notes
         .iter()
+        .chain(
+            state
+                .batch_tools
+                .preview
+                .iter()
+                .flat_map(|preview| preview.result.iter()),
+        )
         .map(|note| note.position_ms + note.duration_ms)
         .fold(0.0f64, f64::max);
     let total_canvas_ms = (max_note_end_ms + 30_000.0).max(60_000.0);
@@ -146,534 +149,23 @@ pub(crate) fn draw_piano_roll(
         on_playhead_scrubbed,
     );
 
-    let (ruler_rect, _ruler_resp) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), ruler_height),
-        Sense::click_and_drag(),
+    let ruler_rect = ruler::draw(
+        ui,
+        state,
+        theme,
+        markers,
+        sections,
+        ruler_height,
+        keyboard_width,
+        timeline_scroll_x,
+        total_canvas_ms,
+        snap_option,
+        bpm,
+        time_signature_numerator,
+        time_signature_denominator,
+        lang,
+        on_playhead_scrubbed,
     );
-
-    let ruler_painter = ui.painter_at(ruler_rect);
-    ruler_painter.rect_filled(ruler_rect, Rounding::ZERO, theme.bg_header_c32());
-    ruler_painter.line_segment(
-        [
-            Pos2::new(ruler_rect.min.x, ruler_rect.max.y),
-            Pos2::new(ruler_rect.max.x, ruler_rect.max.y),
-        ],
-        Stroke::new(1.5_f32, theme.grid_line_bar_c32()),
-    );
-
-    let corner_rect = Rect::from_min_max(
-        Pos2::new(ruler_rect.min.x, ruler_rect.min.y),
-        Pos2::new(ruler_rect.min.x + keyboard_width, ruler_rect.max.y),
-    );
-    ruler_painter.rect_filled(corner_rect, Rounding::ZERO, theme.bg_panel_c32());
-    ruler_painter.text(
-        Pos2::new(
-            ruler_rect.min.x + 8.0,
-            ruler_rect.min.y + ruler_height * 0.5,
-        ),
-        egui::Align2::LEFT_CENTER,
-        "TIME",
-        egui::FontId::proportional(10.0),
-        theme.accent_c32(),
-    );
-
-    let beat_ms = 60000.0 / bpm * 4.0 / f64::from(time_signature_denominator.max(1));
-    let bar_ms = beat_ms * f64::from(time_signature_numerator.max(1));
-    let ruler_visible_width = (ruler_rect.width() - keyboard_width).max(1.0);
-    let ruler_start_ms = (timeline_scroll_x / state.px_per_ms).max(0.0) as f64;
-    let ruler_end_ms = ruler_start_ms + (ruler_visible_width / state.px_per_ms) as f64 + bar_ms;
-    let first_second = (ruler_start_ms / 1_000.0).floor().max(0.0) as u64;
-    let mut tick_ms = first_second as f64 * 1_000.0;
-
-    while tick_ms < total_canvas_ms.min(ruler_end_ms) {
-        let x = ruler_rect.min.x + keyboard_width + (tick_ms * state.px_per_ms as f64) as f32
-            - timeline_scroll_x;
-        if x >= ruler_rect.min.x + keyboard_width && x <= ruler_rect.max.x + 200.0 {
-            let is_bar = ((tick_ms / bar_ms).round() - (tick_ms / bar_ms)).abs() < 1e-6;
-            ruler_painter.line_segment(
-                [
-                    Pos2::new(x, ruler_rect.min.y + if is_bar { 10.0 } else { 16.0 }),
-                    Pos2::new(x, ruler_rect.max.y),
-                ],
-                Stroke::new(
-                    if is_bar { 1.25_f32 } else { 0.7_f32 },
-                    if is_bar {
-                        theme.grid_line_bar_c32()
-                    } else {
-                        theme.grid_line_sub_c32()
-                    },
-                ),
-            );
-
-            ruler_painter.text(
-                Pos2::new(x + 4.0, ruler_rect.min.y + 4.0),
-                egui::Align2::LEFT_TOP,
-                format_timeline_time(tick_ms),
-                egui::FontId::proportional(11.0),
-                theme.text_primary_c32(),
-            );
-        }
-
-        tick_ms += 1_000.0;
-    }
-
-    // Arrangement sections live independently from notes. Their quiet bands
-    // make song structure visible without obscuring beat labels or markers.
-    let mut jumped_to_marker = false;
-    for (section_index, section) in sections.iter().enumerate() {
-        let start_x =
-            ruler_rect.min.x + keyboard_width + (section.start_ms * state.px_per_ms as f64) as f32
-                - timeline_scroll_x;
-        let end_x =
-            ruler_rect.min.x + keyboard_width + (section.end_ms * state.px_per_ms as f64) as f32
-                - timeline_scroll_x;
-        let section_rect = Rect::from_min_max(
-            Pos2::new(
-                start_x.max(ruler_rect.min.x + keyboard_width),
-                ruler_rect.min.y + 1.0,
-            ),
-            Pos2::new(end_x.min(ruler_rect.max.x), ruler_rect.max.y - 1.0),
-        );
-        if section_rect.is_positive() {
-            let color = marker_color(section.color.as_deref(), theme);
-            ruler_painter.rect_filled(
-                section_rect,
-                Rounding::same(2.0),
-                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34),
-            );
-            ruler_painter.text(
-                Pos2::new(section_rect.min.x + 4.0, section_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                &section.name,
-                egui::FontId::proportional(9.0),
-                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 210),
-            );
-            let section_response = ui.interact(
-                section_rect,
-                ui.make_persistent_id(("project_section", section_index)),
-                Sense::click(),
-            );
-            if section_response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if section_response.clicked() {
-                state.playhead_ms = section.start_ms;
-                state.is_scrubbing_ruler = false;
-                on_playhead_scrubbed(section.start_ms);
-                jumped_to_marker = true;
-            }
-        }
-    }
-
-    // Arrangement markers live in the project timeline, independently of the
-    // current vocal part. Compact flags keep sections readable without
-    // competing with measure labels or loop handles.
-    for (marker_index, marker) in markers.iter().enumerate() {
-        let x = ruler_rect.min.x
-            + keyboard_width
-            + (marker.position_ms * state.px_per_ms as f64) as f32
-            - timeline_scroll_x;
-        if x < ruler_rect.min.x + keyboard_width || x > ruler_rect.max.x {
-            continue;
-        }
-        let color = marker_color(marker.color.as_deref(), theme);
-        ruler_painter.line_segment(
-            [
-                Pos2::new(x, ruler_rect.min.y + 1.0),
-                Pos2::new(x, ruler_rect.max.y),
-            ],
-            Stroke::new(1.25_f32, color),
-        );
-        let flag = [
-            Pos2::new(x + 1.0, ruler_rect.min.y + 2.0),
-            Pos2::new(x + 9.0, ruler_rect.min.y + 5.5),
-            Pos2::new(x + 1.0, ruler_rect.min.y + 9.0),
-        ];
-        ruler_painter.add(egui::Shape::convex_polygon(
-            flag.to_vec(),
-            color,
-            Stroke::NONE,
-        ));
-        ruler_painter.text(
-            Pos2::new(x + 11.0, ruler_rect.min.y + 3.0),
-            egui::Align2::LEFT_TOP,
-            &marker.name,
-            egui::FontId::proportional(9.0),
-            color,
-        );
-        let marker_response = ui.interact(
-            Rect::from_min_max(
-                Pos2::new(x - 6.0, ruler_rect.min.y),
-                Pos2::new(x + 12.0, ruler_rect.max.y),
-            ),
-            ui.make_persistent_id(("project_marker", marker_index)),
-            Sense::click(),
-        );
-        if marker_response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if marker_response.clicked() {
-            state.playhead_ms = marker.position_ms;
-            state.is_scrubbing_ruler = false;
-            on_playhead_scrubbed(marker.position_ms);
-            jumped_to_marker = true;
-        }
-    }
-
-    // Draw Loop Region on Ruler with Draggable In/Out Pins
-    let mut loop_in_pin_rect = None;
-    let mut loop_out_pin_rect = None;
-    let mut loop_window_rect = None;
-
-    if state.loop_end_ms > state.loop_start_ms {
-        let loop_start_x = ruler_rect.min.x
-            + keyboard_width
-            + (state.loop_start_ms * state.px_per_ms as f64) as f32
-            - timeline_scroll_x;
-        let loop_end_x =
-            ruler_rect.min.x + keyboard_width + (state.loop_end_ms * state.px_per_ms as f64) as f32
-                - timeline_scroll_x;
-
-        let left_bound = ruler_rect.min.x + keyboard_width;
-        let right_bound = ruler_rect.max.x;
-
-        let visible_loop_left = loop_start_x.clamp(left_bound, right_bound);
-        let visible_loop_right = loop_end_x.clamp(left_bound, right_bound);
-
-        if visible_loop_right > visible_loop_left {
-            let loop_banner_rect = Rect::from_min_max(
-                Pos2::new(visible_loop_left, ruler_rect.min.y + 1.0),
-                Pos2::new(visible_loop_right, ruler_rect.max.y - 1.0),
-            );
-            loop_window_rect = Some(loop_banner_rect);
-            let banner_bg = if state.loop_enabled {
-                theme.c32_alpha(theme.semantic.loop_region, 0.20)
-            } else {
-                theme.c32_alpha(theme.text_muted, 0.10)
-            };
-            ruler_painter.rect_filled(loop_banner_rect, theme.ui_rounding(), banner_bg);
-
-            // Shimmer / linha de topo na janela de loop
-            let top_strip = Rect::from_min_max(
-                Pos2::new(visible_loop_left, ruler_rect.min.y + 1.0),
-                Pos2::new(visible_loop_right, ruler_rect.min.y + 3.5),
-            );
-            let strip_color = if state.loop_enabled {
-                theme.loop_region_c32()
-            } else {
-                theme.text_muted_c32()
-            };
-            ruler_painter.rect_filled(top_strip, Rounding::same(1.0), strip_color);
-        }
-
-        let marker_color = if state.loop_enabled {
-            theme.loop_region_c32()
-        } else {
-            theme.text_muted_c32()
-        };
-
-        // Loop Start Pin [
-        if loop_start_x >= left_bound - 8.0 && loop_start_x <= right_bound + 8.0 {
-            let pin_rect = Rect::from_min_size(
-                Pos2::new(loop_start_x - 1.0, ruler_rect.min.y + 1.0),
-                Vec2::new(14.0, ruler_rect.height() - 2.0),
-            );
-            loop_in_pin_rect = Some(pin_rect);
-
-            ruler_painter.rect_filled(
-                pin_rect,
-                Rounding { nw: 3.0, ne: 0.0, sw: 3.0, se: 0.0 },
-                Color32::from_rgba_unmultiplied(marker_color.r(), marker_color.g(), marker_color.b(), 90),
-            );
-            ruler_painter.line_segment(
-                [
-                    Pos2::new(loop_start_x, ruler_rect.min.y + 1.0),
-                    Pos2::new(loop_start_x, ruler_rect.max.y - 1.0),
-                ],
-                Stroke::new(2.5_f32, marker_color),
-            );
-            ruler_painter.text(
-                Pos2::new(loop_start_x + 3.0, ruler_rect.min.y + 3.0),
-                egui::Align2::LEFT_TOP,
-                "[",
-                egui::FontId::monospace(11.0),
-                marker_color,
-            );
-        }
-
-        // Loop End Pin ]
-        if loop_end_x >= left_bound - 8.0 && loop_end_x <= right_bound + 8.0 {
-            let pin_rect = Rect::from_min_size(
-                Pos2::new(loop_end_x - 13.0, ruler_rect.min.y + 1.0),
-                Vec2::new(14.0, ruler_rect.height() - 2.0),
-            );
-            loop_out_pin_rect = Some(pin_rect);
-
-            ruler_painter.rect_filled(
-                pin_rect,
-                Rounding { nw: 0.0, ne: 3.0, sw: 0.0, se: 3.0 },
-                Color32::from_rgba_unmultiplied(marker_color.r(), marker_color.g(), marker_color.b(), 90),
-            );
-            ruler_painter.line_segment(
-                [
-                    Pos2::new(loop_end_x, ruler_rect.min.y + 1.0),
-                    Pos2::new(loop_end_x, ruler_rect.max.y - 1.0),
-                ],
-                Stroke::new(2.5_f32, marker_color),
-            );
-            ruler_painter.text(
-                Pos2::new(loop_end_x - 4.0, ruler_rect.min.y + 3.0),
-                egui::Align2::RIGHT_TOP,
-                "]",
-                egui::FontId::monospace(11.0),
-                marker_color,
-            );
-        }
-    }
-
-    let ruler_playhead_x =
-        ruler_rect.min.x + keyboard_width + (state.playhead_ms * state.px_per_ms as f64) as f32
-            - timeline_scroll_x;
-    if ruler_playhead_x >= ruler_rect.min.x + keyboard_width && ruler_playhead_x <= ruler_rect.max.x
-    {
-        let tri = vec![
-            Pos2::new(ruler_playhead_x - 3.5, ruler_rect.min.y + 1.0),
-            Pos2::new(ruler_playhead_x + 3.5, ruler_rect.min.y + 1.0),
-            Pos2::new(ruler_playhead_x, ruler_rect.min.y + 11.0),
-        ];
-        ruler_painter.add(egui::Shape::convex_polygon(
-            tri,
-            theme.playhead_c32(),
-            Stroke::new(0.8_f32, theme.text_primary_c32()),
-        ));
-        ruler_painter.line_segment(
-            [
-                Pos2::new(ruler_playhead_x, ruler_rect.min.y + 10.0),
-                Pos2::new(ruler_playhead_x, ruler_rect.max.y),
-            ],
-            Stroke::new(1.0_f32, theme.playhead_c32()),
-        );
-    }
-
-    // Botão ícone compacto de Maximizar / Restaurar no canto da régua
-    let max_btn_size = 22.0_f32;
-    let max_btn_rect = Rect::from_center_size(
-        Pos2::new(ruler_rect.max.x - 16.0, ruler_rect.center().y),
-        Vec2::splat(max_btn_size),
-    );
-
-    let max_btn_resp = ui.interact(
-        max_btn_rect,
-        ui.make_persistent_id("piano_roll_maximize_toggle_btn"),
-        Sense::click(),
-    );
-    if max_btn_resp.clicked() {
-        state.is_maximized = !state.is_maximized;
-        if !state.is_maximized
-            && !state.show_arrangement_view
-            && !state.show_inspector
-            && !state.show_phoneme_ruler
-        {
-            state.show_arrangement_view = true;
-            state.show_inspector = true;
-            state.show_phoneme_ruler = true;
-        }
-        ui.ctx().request_repaint();
-    }
-
-    let scrub_ruler_rect = Rect::from_min_max(
-        ruler_rect.min,
-        Pos2::new(
-            (ruler_rect.max.x - 32.0).max(ruler_rect.min.x),
-            ruler_rect.max.y,
-        ),
-    );
-
-    let ruler_response = ui.interact(
-        scrub_ruler_rect,
-        ui.make_persistent_id("piano_roll_ruler_interaction"),
-        Sense::click_and_drag(),
-    );
-
-    let is_hovered = max_btn_resp.hovered();
-    let (btn_bg, btn_stroke, text_color, icon_symbol) = if state.is_maximized {
-        (
-            if is_hovered {
-                theme.c32_alpha(theme.accent_color, 0.28)
-            } else {
-                theme.c32_alpha(theme.bg_canvas, 0.82)
-            },
-            Stroke::new(1.0_f32, theme.accent_c32()),
-            theme.accent_c32(),
-            "[v]",
-        )
-    } else {
-        (
-            if is_hovered {
-                theme.c32_alpha(theme.accent_color, 0.22)
-            } else {
-                theme.c32_alpha(theme.bg_canvas, 0.82)
-            },
-            Stroke::new(
-                1.0_f32,
-                if is_hovered {
-                    theme.accent_c32()
-                } else {
-                    theme.accent_soft_c32()
-                },
-            ),
-            if is_hovered {
-                theme.accent_c32()
-            } else {
-                theme.accent_soft_c32()
-            },
-            "[^]",
-        )
-    };
-
-    ruler_painter.rect_filled(max_btn_rect, theme.ui_rounding(), btn_bg);
-    ruler_painter.rect_stroke(max_btn_rect, theme.ui_rounding(), btn_stroke);
-    ruler_painter.text(
-        max_btn_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icon_symbol,
-        egui::FontId::proportional(12.0),
-        text_color,
-    );
-
-    if is_hovered {
-        max_btn_resp.clone().on_hover_text(if state.is_maximized {
-            lang.tr(
-                "Restaurar layout padrão (F11 / Shift+F)",
-                "Restore default layout (F11 / Shift+F)",
-            )
-        } else {
-            lang.tr(
-                "Maximizar Piano Roll / Otimizar espaço (F11 / Shift+F)",
-                "Maximize Piano Roll / Optimize space (F11 / Shift+F)",
-            )
-        });
-    }
-
-    let mouse_hover = ui.input(|i| i.pointer.hover_pos());
-    let mouse_primary_pressed = ui.input(|i| i.pointer.primary_pressed());
-    let mouse_primary_down = ui.input(|i| i.pointer.primary_down());
-
-    if let Some(mpos) = mouse_hover {
-        if ruler_rect.contains(mpos) {
-            if let Some(in_rect) = loop_in_pin_rect {
-                if in_rect.contains(mpos) {
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::ResizeHorizontal);
-                    if mouse_primary_pressed {
-                        state.dragging_loop_pin_in = true;
-                    }
-                }
-            }
-            if let Some(out_rect) = loop_out_pin_rect {
-                if out_rect.contains(mpos) {
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::ResizeHorizontal);
-                    if mouse_primary_pressed {
-                        state.dragging_loop_pin_out = true;
-                    }
-                }
-            }
-            if !state.dragging_loop_pin_in && !state.dragging_loop_pin_out {
-                if let Some(win_rect) = loop_window_rect {
-                    if win_rect.contains(mpos) && mpos.y <= ruler_rect.min.y + 7.0 {
-                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grab);
-                        if mouse_primary_pressed {
-                            state.dragging_loop_window = true;
-                            state.loop_window_drag_start_x = Some(mpos.x);
-                            state.loop_drag_initial_start_ms = state.loop_start_ms;
-                            state.loop_drag_initial_end_ms = state.loop_end_ms;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if mouse_primary_down {
-        if let Some(mpos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos())) {
-            let raw_t = (mpos.x - (ruler_rect.min.x + keyboard_width) + timeline_scroll_x) as f64
-                / state.px_per_ms as f64;
-            let scrubbed_t =
-                apply_snap_with_zoom(raw_t.max(0.0), snap_option, bpm, state.px_per_ms);
-
-            if state.dragging_loop_pin_in {
-                state.loop_start_ms = scrubbed_t.min(state.loop_end_ms - 20.0).max(0.0);
-                state.loop_enabled = true;
-                ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::ResizeHorizontal);
-            } else if state.dragging_loop_pin_out {
-                state.loop_end_ms = scrubbed_t.max(state.loop_start_ms + 20.0);
-                state.loop_enabled = true;
-                ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::ResizeHorizontal);
-            } else if state.dragging_loop_window {
-                if let Some(start_x) = state.loop_window_drag_start_x {
-                    let delta_px = mpos.x - start_x;
-                    let delta_ms = delta_px as f64 / state.px_per_ms as f64;
-                    let loop_len = state.loop_drag_initial_end_ms - state.loop_drag_initial_start_ms;
-                    let new_start = (state.loop_drag_initial_start_ms + delta_ms).max(0.0);
-                    state.loop_start_ms = apply_snap_with_zoom(new_start, snap_option, bpm, state.px_per_ms);
-                    state.loop_end_ms = state.loop_start_ms + loop_len;
-                    state.loop_enabled = true;
-                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grabbing);
-                }
-            }
-        }
-    } else {
-        state.dragging_loop_pin_in = false;
-        state.dragging_loop_pin_out = false;
-        state.dragging_loop_window = false;
-        state.loop_window_drag_start_x = None;
-    }
-
-    let is_dragging_loop = state.dragging_loop_pin_in
-        || state.dragging_loop_pin_out
-        || state.dragging_loop_window;
-
-    if !is_dragging_loop && !jumped_to_marker && (ruler_response.clicked() || ruler_response.dragged()) {
-        if let Some(mpos) = ruler_response.interact_pointer_pos() {
-            let shift_held = ui.input(|i| i.modifiers.shift);
-            let raw_t = (mpos.x - (ruler_rect.min.x + keyboard_width) + timeline_scroll_x) as f64
-                / state.px_per_ms as f64;
-            let scrubbed_t =
-                apply_snap_with_zoom(raw_t.max(0.0), snap_option, bpm, state.px_per_ms);
-
-            if shift_held {
-                // Shift+Click/Drag sets loop boundary
-                if ruler_response.clicked() {
-                    state.loop_start_ms = scrubbed_t;
-                    state.loop_end_ms = scrubbed_t + (60000.0 / bpm) * 4.0;
-                    state.loop_enabled = true;
-                } else if ruler_response.dragged() {
-                    if scrubbed_t > state.loop_start_ms {
-                        state.loop_end_ms = scrubbed_t;
-                    } else {
-                        state.loop_start_ms = scrubbed_t;
-                    }
-                    state.loop_enabled = true;
-                }
-            } else {
-                state.is_scrubbing_ruler = true;
-                state.playhead_ms = scrubbed_t;
-                on_playhead_scrubbed(scrubbed_t);
-
-                let playhead_canvas_x = (scrubbed_t * state.px_per_ms as f64) as f32;
-                let visible_w = (ui.available_width() - keyboard_width).max(100.0);
-                if playhead_canvas_x < state.horizontal_scroll_offset + 50.0 {
-                    state.horizontal_scroll_offset = (playhead_canvas_x - 50.0).max(0.0);
-                } else if playhead_canvas_x > state.horizontal_scroll_offset + visible_w - 70.0 {
-                    state.horizontal_scroll_offset =
-                        (playhead_canvas_x - visible_w + 70.0).max(0.0);
-                }
-            }
-        }
-    }
-
-    if state.is_scrubbing_ruler && !ui.input(|i| i.pointer.primary_down()) {
-        state.is_scrubbing_ruler = false;
-    }
 
     crate::gui::phoneme_ruler::draw_phoneme_ruler(
         ui,
@@ -688,12 +180,12 @@ pub(crate) fn draw_piano_roll(
         bpm,
         on_before_change,
         on_note_changed,
-        on_edit_oto_alias,
     );
 
     parameter_drawer::draw(
         ui,
         notes,
+        timbre_curve,
         state,
         keyboard_width,
         timeline_scroll_x,
@@ -705,6 +197,7 @@ pub(crate) fn draw_piano_roll(
         time_signature_denominator,
         lang,
         voicebank,
+        selected_resampler,
         on_note_changed,
     );
 
@@ -750,8 +243,9 @@ pub(crate) fn draw_piano_roll(
     let latest_pointer = ui
         .input(|i| i.pointer.latest_pos().or(i.pointer.hover_pos()))
         .filter(|pos| piano_roll_owns_pointer(ui.ctx(), piano_roll_layer_id, *pos));
-    let is_dragging =
-        (state.marquee_start.is_some() || state.dragging_note_idx.is_some()) && is_primary_down;
+    let is_dragging = (state.marquee_start.is_some()
+        || (state.dragging_note_idx.is_some() && state.note_drag_has_moved))
+        && is_primary_down;
 
     if is_dragging && !state.is_middle_panning {
         if let Some(pos) = latest_pointer {
@@ -976,12 +470,9 @@ pub(crate) fn draw_piano_roll(
                     && button.left() >= visible_clip.left() + keyboard_width
             })
             .collect();
-        let pointer = ui
-            .input(|i| i.pointer.interact_pos())
-            .filter(|pos| {
-                response.hovered()
-                    && piano_roll_owns_pointer(ui.ctx(), piano_roll_layer_id, *pos)
-            });
+        let pointer = ui.input(|i| i.pointer.interact_pos()).filter(|pos| {
+            response.hovered() && piano_roll_owns_pointer(ui.ctx(), piano_roll_layer_id, *pos)
+        });
         let vibrato_interaction = ui.memory(|memory| memory.any_popup_open())
             || pointer
                 .is_some_and(|pos| vibrato_buttons.iter().any(|(_, rect)| rect.contains(pos)));
@@ -992,14 +483,6 @@ pub(crate) fn draw_piano_roll(
         let mut pending_phoneme_badges: Vec<(Rect, String, bool, Rect, bool)> = Vec::new();
         let mut pending_mode_badges: Vec<(Rect, String)> = Vec::new();
 
-        struct PendingPitchHandle {
-            note_idx: usize,
-            pt_idx: usize,
-            pos: Pos2,
-            cents: f64,
-            shape: String,
-            is_custom: bool,
-        }
         let mut pending_pitch_handles: Vec<PendingPitchHandle> = Vec::new();
 
         for (idx, note) in notes.iter_mut().enumerate() {
@@ -1047,32 +530,40 @@ pub(crate) fn draw_piano_roll(
                 0.0
             };
 
-            // Corpo da nota 2D flat (estilo Synthesizer V / DAW moderna):
-            // preenchimento plano uniforme + borda nítida de 1px sem halos 3D.
-            painter.rect_filled(note_rect, flat_rounding, note_color);
-            painter.rect_stroke(note_rect, flat_rounding, theme.note_stroke(is_selected));
+            // Keep the full interaction rectangle while giving the note a little
+            // breathing room above and below its fine outline.
+            let body_rect = note_rect.shrink2(Vec2::new(
+                0.0,
+                (state.row_height * 0.08).min(2.0),
+            ));
+            let mut note_stroke = theme.note_stroke(is_selected);
+            note_stroke.width = (note_stroke.width * 0.75).max(0.5);
+            painter.rect_filled(body_rect, flat_rounding, note_color);
+            painter.rect_stroke(body_rect, flat_rounding, note_stroke);
 
             if is_selected || is_active_playback {
-                let accent_w = 2.5_f32.min(note_rect.width());
+                let accent_w = 1.25_f32.min(body_rect.width());
                 let accent_rect = Rect::from_min_max(
-                    note_rect.min,
-                    Pos2::new(note_rect.min.x + accent_w, note_rect.max.y),
+                    body_rect.min,
+                    Pos2::new(body_rect.min.x + accent_w, body_rect.max.y),
                 );
                 let accent_color = if is_active_playback {
                     theme.playhead_c32()
                 } else {
                     theme.note_selected_stroke_c32()
                 };
-                painter
-                    .with_clip_rect(note_rect)
-                    .rect_filled(accent_rect, Rounding::ZERO, accent_color);
+                painter.with_clip_rect(body_rect).rect_filled(
+                    accent_rect,
+                    Rounding::ZERO,
+                    accent_color,
+                );
             }
 
             if is_active_playback {
                 let sweep_x = x_start + note_rect.width() * note_progress;
                 let played_rect =
                     Rect::from_min_max(Pos2::new(x_start, y_top), Pos2::new(sweep_x, y_bottom));
-                let sweep_painter = painter.with_clip_rect(note_rect);
+                let sweep_painter = painter.with_clip_rect(body_rect);
                 sweep_painter.rect_filled(
                     played_rect,
                     Rounding::ZERO,
@@ -1082,6 +573,133 @@ pub(crate) fn draw_piano_roll(
                     [Pos2::new(sweep_x, y_top), Pos2::new(sweep_x, y_bottom)],
                     Stroke::new(1.2_f32, theme.c32_alpha(theme.playhead_color, 0.85)),
                 );
+            }
+
+            let oto_consonant = state.oto_consonant_cache.get(idx).copied().unwrap_or(0.0);
+            let (base_consonant_ms, active_consonant_ms) =
+                crate::gui::phoneme_ruler::resolved_consonant_timing_ms(note, oto_consonant);
+            let note_consonant_x = if active_consonant_ms > 0.0 && note_rect.width() >= 24.0 {
+                let raw_cx = x_start + (active_consonant_ms * state.px_per_ms as f64) as f32;
+                Some(raw_cx.clamp(x_start + 8.5, x_end - 8.5))
+            } else {
+                None
+            };
+            if let Some(cx) = note_consonant_x {
+                let c_zone =
+                    Rect::from_min_max(Pos2::new(x_start, y_top + 1.0), Pos2::new(cx, y_bottom - 1.0));
+                painter.with_clip_rect(body_rect).rect_filled(
+                    c_zone,
+                    Rounding::ZERO,
+                    theme.c32_alpha(theme.bg_header, if is_selected { 0.24 } else { 0.14 }),
+                );
+                let base_cx = (x_start
+                    + (base_consonant_ms * state.px_per_ms as f64) as f32)
+                    .clamp(x_start + 8.5, x_end - 8.5);
+                if (base_cx - cx).abs() > 1.0 {
+                    painter.with_clip_rect(body_rect).line_segment(
+                        [Pos2::new(base_cx, y_top + 2.0), Pos2::new(base_cx, y_bottom - 2.0)],
+                        Stroke::new(1.0_f32, theme.text_muted_c32().linear_multiply(0.75)),
+                    );
+                    let adjustment_color = if active_consonant_ms < base_consonant_ms {
+                        ui.visuals().warn_fg_color
+                    } else {
+                        theme.accent_c32()
+                    };
+                    let delta_rect = Rect::from_min_max(
+                        Pos2::new(base_cx.min(cx), y_top + 1.0),
+                        Pos2::new(base_cx.max(cx), y_bottom - 1.0),
+                    );
+                    painter.with_clip_rect(body_rect).rect_filled(
+                        delta_rect,
+                        Rounding::ZERO,
+                        adjustment_color.linear_multiply(0.22),
+                    );
+                }
+                let is_dragging_c = state
+                    .dragging_note_consonant
+                    .is_some_and(|(d_idx, _, _, _)| d_idx == idx);
+                let is_hover_c = (state.active_tool == EditTool::Pointer
+                    || state.active_tool == EditTool::Pencil)
+                    && !is_editing_lyric
+                    && mouse_interact_pos.is_some_and(|mpos| {
+                        visible_clip.contains(mpos)
+                            && note_rect.contains(mpos)
+                            && (mpos.x - cx).abs() <= 5.5
+                            && mpos.x > x_start + 8.0
+                            && mpos.x < x_end - 8.0
+                    });
+                let c_active = is_hover_c || is_dragging_c;
+                let c_color = if c_active {
+                    theme.accent_c32()
+                } else if note.expressions.consonant_timing_offset_ms.abs() > 0.5 {
+                    theme.c32_alpha(theme.accent_color, 0.82)
+                } else {
+                    theme.c32_alpha(theme.note_stroke, if is_selected { 0.58 } else { 0.32 })
+                };
+                painter.line_segment(
+                    [Pos2::new(cx, y_top + 1.0), Pos2::new(cx, y_bottom - 1.0)],
+                    Stroke::new(if c_active { 2.2_f32 } else { 1.1_f32 }, c_color),
+                );
+                if c_active {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    painter.circle_filled(Pos2::new(cx, y_center), 3.2, c_color);
+                    let tip = if lang == crate::AppLanguage::EnUs {
+                        format!(
+                            "Consonant: {:.0}ms | base {:.0}ms | change {:+.0}ms ({})",
+                            active_consonant_ms,
+                            base_consonant_ms,
+                            note.expressions.consonant_timing_offset_ms,
+                            if note.expressions.consonant_timing_offset_ms < 0.0 {
+                                "extends"
+                            } else if note.expressions.consonant_timing_offset_ms > 0.0 {
+                                "shortens"
+                            } else {
+                                "default"
+                            }
+                        )
+                    } else {
+                        format!(
+                            "Consoante: {:.0}ms | base {:.0}ms | ajuste {:+.0}ms ({})",
+                            active_consonant_ms,
+                            base_consonant_ms,
+                            note.expressions.consonant_timing_offset_ms,
+                            if note.expressions.consonant_timing_offset_ms < 0.0 {
+                                "estende"
+                            } else if note.expressions.consonant_timing_offset_ms > 0.0 {
+                                "encurta"
+                            } else {
+                                "padrão"
+                            }
+                        )
+                    };
+                    let tip_shape = painter.layout_no_wrap(
+                        tip,
+                        egui::FontId::proportional(9.5),
+                        theme.text_primary_c32(),
+                    );
+                    let tip_rect = Rect::from_center_size(
+                        Pos2::new(cx, (y_top - 10.0).max(grid_start_y + 8.0)),
+                        Vec2::new(tip_shape.size().x + 10.0, 15.0),
+                    );
+                    painter.rect_filled(
+                        tip_rect,
+                        Rounding::same(3.0),
+                        theme.c32_alpha(theme.bg_panel, 0.94),
+                    );
+                    painter.rect_stroke(
+                        tip_rect,
+                        Rounding::same(3.0),
+                        Stroke::new(1.0_f32, c_color),
+                    );
+                    painter.galley(
+                        Pos2::new(
+                            tip_rect.center().x - tip_shape.size().x * 0.5,
+                            tip_rect.center().y - tip_shape.size().y * 0.5,
+                        ),
+                        tip_shape,
+                        theme.text_primary_c32(),
+                    );
+                }
             }
 
             if let Some(ref dragged_alias) = phoneme_state.dragged_phoneme {
@@ -1282,18 +900,18 @@ pub(crate) fn draw_piano_roll(
                     ));
                 }
 
-                // Smooth glowing outline curve
+                // One continuous fine path keeps joins smooth at every sample.
                 let env_color = if is_selected {
                     theme.c32_alpha(theme.note_stroke, 0.62 + playback_pulse * 0.08)
                 } else {
                     theme.c32_alpha(theme.note_stroke, 0.48 + playback_pulse * 0.05)
                 };
 
-                for i in 0..curve_screen_pts.len().saturating_sub(1) {
-                    painter.line_segment(
-                        [curve_screen_pts[i], curve_screen_pts[i + 1]],
-                        Stroke::new(if is_selected { 1.35_f32 } else { 1.3_f32 }, env_color),
-                    );
+                if curve_screen_pts.len() >= 2 {
+                    painter.add(egui::Shape::line(
+                        curve_screen_pts,
+                        Stroke::new(if is_selected { 1.0_f32 } else { 0.85_f32 }, env_color),
+                    ));
                 }
             }
 
@@ -1428,7 +1046,8 @@ pub(crate) fn draw_piano_roll(
                     .effective_points(previous_midi, note_midi, is_adjacent);
 
             let is_custom_pitch = !note.pitch_bend.points.is_empty();
-            let show_pitch_anchors = state.active_tool == EditTool::PitchDraw;
+            let show_pitch_anchors = state.active_tool == EditTool::PitchDraw
+                && state.pitch_sub_tool == PitchSubTool::Freehand;
             if show_pitch_anchors {
                 for (pt_idx, pt) in pitch_curve.iter().enumerate() {
                     let total_cents = pt.pitch_offset_cents + note.expressions.pitch_delta;
@@ -1606,44 +1225,73 @@ pub(crate) fn draw_piano_roll(
                                     mpos.distance(Pos2::new(px_x, px_y)) <= 16.0
                                 }));
 
+                        let is_over_consonant_handle = note_consonant_x.is_some_and(|cx| {
+                            !resize_handle_left.contains(mpos)
+                                && !resize_handle_right.contains(mpos)
+                                && (mpos.x - cx).abs() <= 5.5
+                        });
+
                         // Use primary_pressed() (not primary_clicked()) so drag starts
                         // on mouse-down, enabling click-and-drag for resize/move
                         if just_pressed
                             && !is_editing_lyric
                             && state.dragging_note_idx.is_none()
+                            && state.dragging_note_consonant.is_none()
                             && state.dragging_pitch_pt.is_none()
                             && state.dragging_envelope_pt.is_none()
                             && !is_over_envelope_handle
                             && !is_over_pitch_anchor
                         {
-                            on_before_change();
                             state.selected_note_index = Some(idx);
                             if !state.selected_note_indices.contains(&idx) {
                                 state.selected_note_indices.clear();
                                 state.selected_note_indices.insert(idx);
                             }
-                            state.dragging_note_idx = Some(idx);
-                            state.drag_start_pos =
-                                Some(Pos2::new(mpos.x - rect.min.x, mpos.y - rect.min.y));
-                            state.note_original_start_ms = note.position_ms;
-                            state.note_original_duration_ms = note.duration_ms;
-                            state.note_original_midi = note_midi;
-                            state.dragging_is_resize = resize_handle_right.contains(mpos);
-                            state.dragging_is_left_resize = resize_handle_left.contains(mpos);
+                            if is_over_consonant_handle {
+                                if ui.input(|i| i.modifiers.alt) {
+                                    on_before_change();
+                                    note.expressions.consonant_timing_offset_ms = 0.0;
+                                    state.phoneme_cache_hash = 0;
+                                    state.continuous_edit_dirty = true;
+                                    on_note_changed();
+                                } else {
+                                    state.dragging_note_consonant = Some((
+                                        idx,
+                                        mpos.x + state.horizontal_scroll_offset,
+                                        note.expressions.consonant_timing_offset_ms,
+                                        false,
+                                    ));
+                                }
+                            } else {
+                                on_before_change();
+                                state.dragging_note_idx = Some(idx);
+                                // Screen position plus scroll is independent of
+                                // panel layout, but still follows edge scrolling.
+                                state.drag_start_pos = Some(Pos2::new(
+                                    mpos.x + state.horizontal_scroll_offset,
+                                    mpos.y + state.vertical_scroll_offset,
+                                ));
+                                state.note_drag_has_moved = false;
+                                state.note_original_start_ms = note.position_ms;
+                                state.note_original_duration_ms = note.duration_ms;
+                                state.note_original_midi = note_midi;
+                                state.dragging_is_resize = resize_handle_right.contains(mpos);
+                                state.dragging_is_left_resize = resize_handle_left.contains(mpos);
 
-                            if !state.dragging_is_resize && !state.dragging_is_left_resize {
-                                on_preview_freq(midi_to_freq(note_midi as f64));
+                                if !state.dragging_is_resize && !state.dragging_is_left_resize {
+                                    on_preview_freq(midi_to_freq(note_midi as f64));
+                                }
+
+                                state.note_original_states = state
+                                    .selected_note_indices
+                                    .iter()
+                                    .filter_map(|&n_idx| {
+                                        note_info
+                                            .get(n_idx)
+                                            .map(|&(midi, pos, dur, _)| (n_idx, pos, dur, midi))
+                                    })
+                                    .collect();
                             }
-
-                            state.note_original_states = state
-                                .selected_note_indices
-                                .iter()
-                                .filter_map(|&n_idx| {
-                                    note_info
-                                        .get(n_idx)
-                                        .map(|&(midi, pos, dur, _)| (n_idx, pos, dur, midi))
-                                })
-                                .collect();
                         }
 
                         if ui.input(|i| i.pointer.secondary_clicked()) {
@@ -1681,805 +1329,32 @@ pub(crate) fn draw_piano_roll(
             }
         }
 
-        // ====================================================================
-        // OPENUTAU-GRADE CANVAS-WIDE PITCH ENGINE & INTERACTION
-        // ====================================================================
-        let can_interact_pitch = state.active_tool == EditTool::PitchDraw;
+        pitch_engine::draw_and_interact(
+            ui,
+            &painter,
+            notes,
+            &note_info,
+            &pending_pitch_handles,
+            state,
+            theme,
+            rect,
+            visible_clip,
+            keyboard_width,
+            grid_start_y,
+            mouse_interact_pos,
+            on_before_change,
+            on_note_changed,
+        );
 
-        let is_alt = ui.input(|i| i.modifiers.alt);
-        let is_shift = ui.input(|i| i.modifiers.shift);
+        if let Some(preview) = &state.batch_tools.preview {
+            batch_tools::draw_preview(
+                &painter, preview, timeline_left, grid_start_y,
+                state.px_per_ms, state.row_height, state.min_midi, state.max_midi, theme,
+            );
+        }
 
-        // 1. Compute & Render Multi-Pass Glowing Vocal Pitch Curve
+        for (_pill_rect, _pill_bg, lyric, _text_color, is_selected, note_rect) in pending_lyric_tags
         {
-            let mut global_segments: Vec<Vec<Pos2>> = Vec::new();
-            let mut current_segment: Vec<Pos2> = Vec::new();
-
-            for (idx, note) in notes.iter().enumerate() {
-                let note_midi = note.midi_key();
-                if note_midi < state.min_midi || note_midi > state.max_midi {
-                    continue;
-                }
-
-                let x_start_note = rect.min.x
-                    + keyboard_width
-                    + (note.position_ms * state.px_per_ms as f64) as f32;
-                let x_end_note = x_start_note + (note.duration_ms * state.px_per_ms as f64) as f32;
-
-                if x_end_note < visible_clip.min.x - 200.0
-                    || x_start_note > visible_clip.max.x + 200.0
-                {
-                    if !current_segment.is_empty() {
-                        global_segments.push(std::mem::take(&mut current_segment));
-                    }
-                    continue;
-                }
-
-                let (previous_midi, is_adjacent) = if idx > 0 {
-                    let (prev_m, prev_pos, prev_dur, _) = note_info[idx - 1];
-                    let adj = (prev_pos + prev_dur - note.position_ms).abs() <= 1.0;
-                    (Some(prev_m), adj)
-                } else {
-                    (None, false)
-                };
-
-                if !is_adjacent && !current_segment.is_empty() {
-                    global_segments.push(std::mem::take(&mut current_segment));
-                }
-
-                let pitch_curve =
-                    note.pitch_bend
-                        .effective_points(previous_midi, note_midi, is_adjacent);
-
-                let min_t = pitch_curve.first().map(|p| p.time_offset_ms).unwrap_or(0.0);
-                let max_t = if let Some(&(_next_m, next_pos, _next_dur, next_first_t)) =
-                    note_info.get(idx + 1)
-                {
-                    let next_adjacent =
-                        (note.position_ms + note.duration_ms - next_pos).abs() <= 1.0;
-                    let next_start = next_pos + next_first_t;
-                    if next_adjacent {
-                        (next_start - note.position_ms).max(min_t)
-                    } else {
-                        note.duration_ms
-                    }
-                } else {
-                    note.duration_ms
-                };
-
-                let has_vibrato = note.vibrato.length_pct > 0.0 && note.vibrato.depth_cents > 0.0;
-                let vib_start_t = if has_vibrato {
-                    note.duration_ms * (1.0 - (note.vibrato.length_pct / 100.0).clamp(0.0, 1.0))
-                } else {
-                    f64::INFINITY
-                };
-
-                let visible_note_start =
-                    ((visible_clip.min.x - x_start_note) / state.px_per_ms) as f64;
-                let visible_note_end =
-                    ((visible_clip.max.x - x_start_note) / state.px_per_ms) as f64;
-                let draw_min_t = min_t.max(visible_note_start - 20.0);
-                let draw_max_t = max_t.min(visible_note_end + 20.0);
-                let step = (2.0 / state.px_per_ms.max(0.001)) as f64;
-
-                let mut t = draw_min_t;
-                while t <= draw_max_t {
-                    let mut offset_cents =
-                        PitchBendSolver::get_pitch_offset_cents_sorted(t, &pitch_curve);
-
-                    if has_vibrato && t >= vib_start_t {
-                        let vib_t = t - vib_start_t;
-                        let vib_dur = (note.duration_ms - vib_start_t).max(1.0);
-                        let fade_in_dur =
-                            vib_dur * (note.vibrato.fade_in_pct / 100.0).clamp(0.0, 1.0);
-                        let fade_in = if fade_in_dur > 0.0 {
-                            (vib_t / fade_in_dur).min(1.0)
-                        } else {
-                            1.0
-                        };
-                        let fade_out_dur =
-                            vib_dur * (note.vibrato.fade_out_pct / 100.0).clamp(0.0, 1.0);
-                        let fade_out_start = vib_dur - fade_out_dur;
-                        let fade_out = if vib_t >= fade_out_start && fade_out_dur > 0.0 {
-                            ((vib_dur - vib_t) / fade_out_dur).clamp(0.0, 1.0)
-                        } else {
-                            1.0
-                        };
-                        let period_ms = note.vibrato.period_ms.clamp(40.0, 1000.0);
-                        let phase = (vib_t / period_ms) * std::f64::consts::TAU
-                            + (note.vibrato.shift_pct / 100.0) * std::f64::consts::TAU;
-                        let vib_mod = phase.sin() * note.vibrato.depth_cents * fade_in * fade_out;
-                        offset_cents += vib_mod;
-                    }
-
-                    let absolute_midi =
-                        note_midi as f64 + (offset_cents + note.expressions.pitch_delta) / 100.0;
-                    let px_y = grid_start_y
-                        + (state.max_midi as f64 - absolute_midi) as f32 * state.row_height
-                        + state.row_height * 0.5;
-                    let px_x = x_start_note + (t * state.px_per_ms as f64) as f32;
-
-                    current_segment.push(Pos2::new(px_x, px_y));
-                    t += step;
-                }
-            }
-
-            if !current_segment.is_empty() {
-                global_segments.push(current_segment);
-            }
-
-            // Traço vetorial 2D limpo e direto (estilo Synthesizer V), sem bloom/glow 3D.
-            let core_pitch_stroke = Stroke::new(1.5_f32, theme.pitch_curve_c32());
-
-            for segment in &global_segments {
-                if segment.len() >= 2 {
-                    painter.add(egui::Shape::line(segment.clone(), core_pitch_stroke));
-                }
-            }
-        }
-
-        // 2. Real-time Live Drawing & Tool Previews
-        if let Some(mpos) = mouse_interact_pos {
-            if state.active_tool == EditTool::PitchDraw {
-                if state.pitch_sub_tool == PitchSubTool::Freehand
-                    && !state.pitch_brush_raw_stroke.is_empty()
-                {
-                    let preview_pts: Vec<Pos2> = state
-                        .pitch_brush_raw_stroke
-                        .iter()
-                        .map(|&(abs_t, abs_m)| {
-                            let px_x = rect.min.x
-                                + keyboard_width
-                                + (abs_t * state.px_per_ms as f64) as f32;
-                            let px_y = grid_start_y
-                                + (state.max_midi as f64 - abs_m) as f32 * state.row_height
-                                + state.row_height * 0.5;
-                            Pos2::new(px_x, px_y)
-                        })
-                        .collect();
-                    if preview_pts.len() >= 2 {
-                        painter.add(egui::Shape::line(
-                            preview_pts.clone(),
-                            Stroke::new(
-                                3.5_f32,
-                                theme.c32_alpha(theme.pitch_curve_color, 70.0 / 255.0),
-                            ),
-                        ));
-                        painter.add(egui::Shape::line(
-                            preview_pts,
-                            Stroke::new(1.8_f32, theme.pitch_curve_c32()),
-                        ));
-                    }
-                } else if state.pitch_sub_tool == PitchSubTool::Line {
-                    if let Some((start_t, start_m)) = state.pitch_line_start {
-                        let p1_x =
-                            rect.min.x + keyboard_width + (start_t * state.px_per_ms as f64) as f32;
-                        let p1_y = grid_start_y
-                            + (state.max_midi as f64 - start_m) as f32 * state.row_height
-                            + state.row_height * 0.5;
-                        let p1 = Pos2::new(p1_x, p1_y);
-                        let p2 = mpos;
-                        painter.line_segment(
-                            [p1, p2],
-                            Stroke::new(
-                                3.0_f32,
-                                theme.c32_alpha(theme.pitch_curve_color, 70.0 / 255.0),
-                            ),
-                        );
-                        painter
-                            .line_segment([p1, p2], Stroke::new(1.6_f32, theme.pitch_anchor_c32()));
-                        painter.circle_filled(p1, 4.0, ui.visuals().hyperlink_color);
-                        painter.circle_filled(p2, 4.0, ui.visuals().hyperlink_color);
-                    }
-                }
-            }
-        }
-
-        // 3. Canvas Pitch Pointer Interaction
-        if can_interact_pitch {
-            if let Some(mpos) = mouse_interact_pos {
-                let timeline_time_ms =
-                    ((mpos.x - (rect.min.x + keyboard_width)) / state.px_per_ms) as f64;
-                let timeline_abs_midi = state.max_midi as f64
-                    - ((mpos.y - grid_start_y - state.row_height * 0.5) / state.row_height) as f64;
-
-                // Find hovered pitch handle
-                let mut hovered_handle_idx: Option<usize> = None;
-                for (h_idx, handle) in pending_pitch_handles.iter().enumerate() {
-                    if mpos.distance(handle.pos) <= 13.0 {
-                        hovered_handle_idx = Some(h_idx);
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-                        break;
-                    }
-                }
-
-                // A segment uses the same hit target as OpenUtau's curve
-                // itself. The nearest segment is selected only when no point
-                // is under the pointer, so point deletion remains unambiguous.
-                let hovered_segment = if hovered_handle_idx.is_none() {
-                    pending_pitch_handles
-                        .windows(2)
-                        .filter(|pair| pair[0].note_idx == pair[1].note_idx)
-                        .filter_map(|pair| {
-                            let start = pair[0].pos;
-                            let end = pair[1].pos;
-                            let delta = end - start;
-                            let length_sq = delta.dot(delta);
-                            if length_sq <= f32::EPSILON {
-                                return None;
-                            }
-                            let projection =
-                                ((mpos - start).dot(delta) / length_sq).clamp(0.0, 1.0);
-                            let closest = start + delta * projection;
-                            let distance = mpos.distance(closest);
-                            (distance <= 10.0).then_some((
-                                distance,
-                                pair[0].note_idx,
-                                pair[0].pt_idx,
-                            ))
-                        })
-                        .min_by(|left, right| {
-                            left.0
-                                .partial_cmp(&right.0)
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                        .map(|(_, note_idx, point_idx)| (note_idx, point_idx))
-                } else {
-                    None
-                };
-
-                // Handle right-click / Alt+Click on point (Delete) or canvas right-click drag (Erase)
-                if let Some(h_idx) = hovered_handle_idx {
-                    let handle = &pending_pitch_handles[h_idx];
-                    if ui.input(|i| i.pointer.primary_clicked() && i.modifiers.alt)
-                        || ui.input(|i| i.pointer.secondary_clicked())
-                    {
-                        let n_idx = handle.note_idx;
-                        let pt_idx = handle.pt_idx;
-                        if n_idx < notes.len() {
-                            if notes[n_idx].pitch_bend.points.is_empty() {
-                                let (prev_m, is_adj) = if n_idx > 0 {
-                                    let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                    (Some(pm), (pp + pd - notes[n_idx].position_ms).abs() <= 1.0)
-                                } else {
-                                    (None, false)
-                                };
-                                notes[n_idx].pitch_bend.points = notes[n_idx]
-                                    .pitch_bend
-                                    .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
-                            }
-                            if pt_idx < notes[n_idx].pitch_bend.points.len() {
-                                notes[n_idx].pitch_bend.points.remove(pt_idx);
-                                state.dragging_pitch_pt = None;
-                                on_note_changed();
-                            }
-                        }
-                    } else if ui.input(|i| {
-                        i.pointer
-                            .button_double_clicked(egui::PointerButton::Primary)
-                    }) {
-                        // Double clicking an existing point cycles its interpolation shape:
-                        // S -> Linear -> EaseIn/J -> EaseOut/R -> Hermite/H -> S
-                        let n_idx = handle.note_idx;
-                        let pt_idx = handle.pt_idx;
-                        if n_idx < notes.len() {
-                            if notes[n_idx].pitch_bend.points.is_empty() {
-                                let (prev_m, is_adj) = if n_idx > 0 {
-                                    let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                    (Some(pm), (pp + pd - notes[n_idx].position_ms).abs() <= 1.0)
-                                } else {
-                                    (None, false)
-                                };
-                                notes[n_idx].pitch_bend.points = notes[n_idx]
-                                    .pitch_bend
-                                    .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
-                            }
-                            if pt_idx < notes[n_idx].pitch_bend.points.len() {
-                                let cur_shape =
-                                    notes[n_idx].pitch_bend.points[pt_idx].shape.clone();
-                                let nxt_shape =
-                                    crate::dsp::pitch_bend::PitchBendSolver::next_pitch_point_shape(
-                                        &cur_shape,
-                                    );
-                                notes[n_idx].pitch_bend.points[pt_idx].shape =
-                                    nxt_shape.to_string();
-                                on_note_changed();
-                            }
-                        }
-                    }
-                } else if let Some((n_idx, pt_idx)) = hovered_segment {
-                    if ui.input(|i| i.pointer.secondary_clicked()) && n_idx < notes.len() {
-                        if notes[n_idx].pitch_bend.points.is_empty() {
-                            let (prev_m, is_adj) = if n_idx > 0 {
-                                let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                (Some(pm), (pp + pd - notes[n_idx].position_ms).abs() <= 1.0)
-                            } else {
-                                (None, false)
-                            };
-                            notes[n_idx].pitch_bend.points = notes[n_idx]
-                                .pitch_bend
-                                .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
-                        }
-                        if pt_idx < notes[n_idx].pitch_bend.points.len() {
-                            let current = notes[n_idx].pitch_bend.points[pt_idx].shape.clone();
-                            notes[n_idx].pitch_bend.points[pt_idx].shape =
-                                PitchBendSolver::next_pitch_point_shape(&current).to_string();
-                            on_note_changed();
-                        }
-                    }
-                }
-
-                // Primary Pressed: OpenUtau-style point creation or point drag.
-                if ui.input(|i| i.pointer.primary_pressed()) && !is_alt {
-                    on_before_change();
-                    if let Some(h_idx) = hovered_handle_idx {
-                        let handle = &pending_pitch_handles[h_idx];
-                        let n_idx = handle.note_idx;
-                        let pt_idx = handle.pt_idx;
-                        if n_idx < notes.len() {
-                            if notes[n_idx].pitch_bend.points.is_empty() {
-                                let (prev_m, is_adj) = if n_idx > 0 {
-                                    let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                    (Some(pm), (pp + pd - notes[n_idx].position_ms).abs() <= 1.0)
-                                } else {
-                                    (None, false)
-                                };
-                                notes[n_idx].pitch_bend.points = notes[n_idx]
-                                    .pitch_bend
-                                    .effective_points(prev_m, notes[n_idx].midi_key(), is_adj);
-                                notes[n_idx].pitch_bend.snap_first = false;
-                            }
-                            if pt_idx < notes[n_idx].pitch_bend.points.len() {
-                                state.dragging_pitch_pt = Some((n_idx, pt_idx));
-                            }
-                        }
-                    } else if state.active_tool == EditTool::PitchDraw {
-                        // A click on the curve creates a point, and the same
-                        // gesture immediately enters point-drag mode. This is
-                        // the important behavioral difference from the old
-                        // sampled freehand brush.
-                        let notes_len = notes.len();
-                        for (n_idx, note) in notes.iter_mut().enumerate() {
-                            let note_end = note.position_ms + note.duration_ms;
-                            if timeline_time_ms < note.position_ms
-                                || timeline_time_ms > note_end
-                                || (n_idx + 1 < notes_len && timeline_time_ms >= note_end)
-                            {
-                                continue;
-                            }
-
-                            if note.pitch_bend.points.is_empty() {
-                                let (prev_m, is_adj) = if n_idx > 0 {
-                                    let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                    (Some(pm), (pp + pd - note.position_ms).abs() <= 1.0)
-                                } else {
-                                    (None, false)
-                                };
-                                note.pitch_bend.points = note.pitch_bend.effective_points(
-                                    prev_m,
-                                    note.midi_key(),
-                                    is_adj,
-                                );
-                            }
-
-                            let rel_t =
-                                (timeline_time_ms - note.position_ms).clamp(0.0, note.duration_ms);
-                            let cents = ((timeline_abs_midi - note.midi_key() as f64) * 100.0
-                                - note.expressions.pitch_delta)
-                                .clamp(-MAX_MANUAL_PITCH_CENTS, MAX_MANUAL_PITCH_CENTS);
-                            note.pitch_bend.snap_first = false;
-                            let point_idx = crate::gui::piano_roll::state::insert_pitch_point(
-                                note, rel_t, cents,
-                            );
-                            state.dragging_pitch_pt = Some((n_idx, point_idx));
-                            state.selected_note_index = Some(n_idx);
-                            state.selected_note_indices.clear();
-                            state.selected_note_indices.insert(n_idx);
-                            break;
-                        }
-                    }
-                }
-
-                // Primary Down: dragging points or active brush drawing
-                if ui.input(|i| i.pointer.primary_down()) && !is_alt {
-                    if let Some((d_note_idx, d_pt_idx)) = state.dragging_pitch_pt {
-                        if d_note_idx < notes.len() {
-                            let note = &mut notes[d_note_idx];
-                            if d_pt_idx < note.pitch_bend.points.len() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                                let rel_t = timeline_time_ms - note.position_ms;
-
-                                // Fine microtonal dragging: Shift gives 100% continuous microtonal precision;
-                                // standard dragging has gentle +/-8c magnetic semitone attraction.
-                                let snapped_abs_midi = if !is_shift {
-                                    let rounded_midi = timeline_abs_midi.round();
-                                    let diff_cents = (timeline_abs_midi - rounded_midi) * 100.0;
-                                    if diff_cents.abs() <= 8.0 {
-                                        rounded_midi
-                                    } else {
-                                        timeline_abs_midi
-                                    }
-                                } else {
-                                    timeline_abs_midi
-                                };
-
-                                let cents = ((snapped_abs_midi - note.midi_key() as f64) * 100.0
-                                    - note.expressions.pitch_delta)
-                                    .clamp(-MAX_MANUAL_PITCH_CENTS, MAX_MANUAL_PITCH_CENTS);
-
-                                note.pitch_bend.points[d_pt_idx].time_offset_ms = rel_t;
-                                note.pitch_bend.points[d_pt_idx].pitch_offset_cents = cents;
-                                note.pitch_bend.snap_first = false;
-                                state.continuous_edit_dirty = true;
-                            }
-                        }
-                    } else if state.active_tool == EditTool::PitchDraw {
-                        match state.pitch_sub_tool {
-                            PitchSubTool::Freehand => {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                                let should_add = state.pitch_brush_raw_stroke.last().map_or(
-                                    true,
-                                    |&(last_t, last_m)| {
-                                        (last_t - timeline_time_ms).abs() >= 3.0
-                                            || (last_m - timeline_abs_midi).abs() >= 0.04
-                                    },
-                                );
-                                if should_add {
-                                    state
-                                        .pitch_brush_raw_stroke
-                                        .push((timeline_time_ms, timeline_abs_midi));
-                                }
-                            }
-                            PitchSubTool::Line => {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                            }
-                            PitchSubTool::Vibrato => {
-                                let min_dist_ms = 15.0;
-                                let vibrato_freq = 5.5;
-                                let center_m =
-                                    state.vibrato_brush_center.unwrap_or(timeline_abs_midi);
-                                let vibrato_amp_cents = 70.0;
-
-                                for (n_idx, note) in notes.iter_mut().enumerate() {
-                                    if timeline_time_ms >= note.position_ms - 50.0
-                                        && timeline_time_ms
-                                            <= note.position_ms + note.duration_ms + 50.0
-                                    {
-                                        if note.pitch_bend.points.is_empty() {
-                                            let (prev_m, is_adj) = if n_idx > 0 {
-                                                let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                                (
-                                                    Some(pm),
-                                                    (pp + pd - note.position_ms).abs() <= 1.0,
-                                                )
-                                            } else {
-                                                (None, false)
-                                            };
-                                            note.pitch_bend.points = note
-                                                .pitch_bend
-                                                .effective_points(prev_m, note.midi_key(), is_adj);
-                                        }
-                                        let rel_t = timeline_time_ms - note.position_ms;
-                                        let phase =
-                                            (rel_t / 1000.0) * vibrato_freq * std::f64::consts::TAU;
-                                        let base_cents =
-                                            (center_m - note.midi_key() as f64) * 100.0;
-                                        let vib_cents = (base_cents
-                                            + phase.sin() * vibrato_amp_cents)
-                                            .clamp(-MAX_MANUAL_PITCH_CENTS, MAX_MANUAL_PITCH_CENTS);
-
-                                        note.pitch_bend.points.retain(|pt| {
-                                            (pt.time_offset_ms - rel_t).abs() >= min_dist_ms
-                                        });
-                                        note.pitch_bend.points.push(UPitchBendPoint {
-                                            time_offset_ms: rel_t,
-                                            pitch_offset_cents: vib_cents,
-                                            shape: "s".to_string(),
-                                        });
-                                        note.pitch_bend.points.sort_by(|a, b| {
-                                            a.time_offset_ms
-                                                .partial_cmp(&b.time_offset_ms)
-                                                .unwrap_or(std::cmp::Ordering::Equal)
-                                        });
-                                        state.continuous_edit_dirty = true;
-                                    }
-                                }
-                            }
-                            PitchSubTool::Smooth => {
-                                let radius_ms = 60.0;
-                                for note in notes.iter_mut() {
-                                    if !note.pitch_bend.points.is_empty() {
-                                        let rel_t = timeline_time_ms - note.position_ms;
-                                        let n_pts = note.pitch_bend.points.len();
-                                        for pt_i in 0..n_pts {
-                                            let p_time =
-                                                note.pitch_bend.points[pt_i].time_offset_ms;
-                                            if (p_time - rel_t).abs() <= radius_ms {
-                                                let prev_cents = if pt_i > 0 {
-                                                    note.pitch_bend.points[pt_i - 1]
-                                                        .pitch_offset_cents
-                                                } else {
-                                                    note.pitch_bend.points[pt_i].pitch_offset_cents
-                                                };
-                                                let next_cents = if pt_i + 1 < n_pts {
-                                                    note.pitch_bend.points[pt_i + 1]
-                                                        .pitch_offset_cents
-                                                } else {
-                                                    note.pitch_bend.points[pt_i].pitch_offset_cents
-                                                };
-                                                let curr =
-                                                    note.pitch_bend.points[pt_i].pitch_offset_cents;
-                                                let target = (prev_cents + next_cents) * 0.5;
-                                                let intensity = state.pitch_smooth_intensity as f64;
-                                                note.pitch_bend.points[pt_i].pitch_offset_cents =
-                                                    curr * (1.0 - intensity) + target * intensity;
-                                            }
-                                        }
-                                        state.continuous_edit_dirty = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Primary Released: commit strokes, lines, or points
-                if ui.input(|i| i.pointer.primary_released()) {
-                    state.vibrato_brush_center = None;
-                    if let Some((d_note_idx, _)) = state.dragging_pitch_pt {
-                        state.dragging_pitch_pt = None;
-                        if d_note_idx < notes.len() {
-                            notes[d_note_idx].pitch_bend.points.sort_by(|a, b| {
-                                a.time_offset_ms
-                                    .partial_cmp(&b.time_offset_ms)
-                                    .unwrap_or(std::cmp::Ordering::Equal)
-                            });
-                            state.continuous_edit_dirty = true;
-                            on_note_changed();
-                        }
-                    } else if state.pitch_sub_tool == PitchSubTool::Freehand
-                        && !state.pitch_brush_raw_stroke.is_empty()
-                    {
-                        let stroke = state.pitch_brush_raw_stroke.clone();
-                        state.pitch_brush_raw_stroke.clear();
-
-                        if stroke.len() >= 2 {
-                            let s_min_t = stroke
-                                .iter()
-                                .map(|point| point.0)
-                                .fold(f64::INFINITY, f64::min);
-                            let s_max_t = stroke
-                                .iter()
-                                .map(|point| point.0)
-                                .fold(f64::NEG_INFINITY, f64::max);
-
-                            for (n_idx, note) in notes.iter_mut().enumerate() {
-                                let n_start = note.position_ms;
-                                let n_end = note.position_ms + note.duration_ms;
-
-                                if s_max_t >= n_start - 100.0 && s_min_t <= n_end + 100.0 {
-                                    if note.pitch_bend.points.is_empty() {
-                                        let (prev_m, is_adj) = if n_idx > 0 {
-                                            let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                            (Some(pm), (pp + pd - note.position_ms).abs() <= 1.0)
-                                        } else {
-                                            (None, false)
-                                        };
-                                        note.pitch_bend.points = note.pitch_bend.effective_points(
-                                            prev_m,
-                                            note.midi_key(),
-                                            is_adj,
-                                        );
-                                    }
-
-                                    // Extract stroke segments that belong to this note
-                                    let note_stroke_pts: Vec<(f64, f64)> = stroke
-                                        .iter()
-                                        .filter(|&(t, _)| {
-                                            *t >= n_start - 150.0 && *t <= n_end + 150.0
-                                        })
-                                        .map(|&(t, m)| {
-                                            let rel_t = t - note.position_ms;
-                                            let cents = (m - note.midi_key() as f64) * 100.0;
-                                            (rel_t, cents)
-                                        })
-                                        .collect();
-
-                                    if !note_stroke_pts.is_empty() {
-                                        let smoothed = smooth_pitch_points(&note_stroke_pts);
-                                        if !smoothed.is_empty() {
-                                            let sub_min_t =
-                                                smoothed.first().unwrap().time_offset_ms;
-                                            let sub_max_t = smoothed.last().unwrap().time_offset_ms;
-
-                                            note.pitch_bend.points.retain(|pt| {
-                                                pt.time_offset_ms < sub_min_t - 6.0
-                                                    || pt.time_offset_ms > sub_max_t + 6.0
-                                            });
-
-                                            note.pitch_bend.points.extend(smoothed);
-                                            note.pitch_bend.points.sort_by(|a, b| {
-                                                a.time_offset_ms
-                                                    .partial_cmp(&b.time_offset_ms)
-                                                    .unwrap_or(std::cmp::Ordering::Equal)
-                                            });
-
-                                            let simplified = PitchBendSolver::simplify_pitch_points(
-                                                &note.pitch_bend.points,
-                                                3.5,
-                                            );
-                                            note.pitch_bend.points = simplified;
-                                            state.continuous_edit_dirty = true;
-                                            on_note_changed();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if state.pitch_sub_tool == PitchSubTool::Line {
-                        if let Some((start_t, start_m)) = state.pitch_line_start {
-                            let end_t = timeline_time_ms;
-                            let end_m = timeline_abs_midi;
-                            state.pitch_line_start = None;
-
-                            let (l_min_t, l_max_t) = if start_t <= end_t {
-                                (start_t, end_t)
-                            } else {
-                                (end_t, start_t)
-                            };
-
-                            for (n_idx, note) in notes.iter_mut().enumerate() {
-                                let n_start = note.position_ms;
-                                let n_end = note.position_ms + note.duration_ms;
-
-                                if l_max_t >= n_start - 50.0 && l_min_t <= n_end + 50.0 {
-                                    if note.pitch_bend.points.is_empty() {
-                                        let (prev_m, is_adj) = if n_idx > 0 {
-                                            let (pm, pp, pd, _) = note_info[n_idx - 1];
-                                            (Some(pm), (pp + pd - note.position_ms).abs() <= 1.0)
-                                        } else {
-                                            (None, false)
-                                        };
-                                        note.pitch_bend.points = note.pitch_bend.effective_points(
-                                            prev_m,
-                                            note.midi_key(),
-                                            is_adj,
-                                        );
-                                    }
-
-                                    let rel_start_t = start_t - note.position_ms;
-                                    let rel_start_cents =
-                                        (start_m - note.midi_key() as f64) * 100.0;
-                                    let rel_end_t = end_t - note.position_ms;
-                                    let rel_end_cents = (end_m - note.midi_key() as f64) * 100.0;
-
-                                    let (min_rel, max_rel) = if rel_start_t <= rel_end_t {
-                                        (rel_start_t, rel_end_t)
-                                    } else {
-                                        (rel_end_t, rel_start_t)
-                                    };
-
-                                    note.pitch_bend.points.retain(|pt| {
-                                        pt.time_offset_ms < min_rel || pt.time_offset_ms > max_rel
-                                    });
-
-                                    note.pitch_bend.points.push(UPitchBendPoint {
-                                        time_offset_ms: rel_start_t,
-                                        pitch_offset_cents: rel_start_cents,
-                                        shape: "l".to_string(),
-                                    });
-                                    note.pitch_bend.points.push(UPitchBendPoint {
-                                        time_offset_ms: rel_end_t,
-                                        pitch_offset_cents: rel_end_cents,
-                                        shape: "s".to_string(),
-                                    });
-
-                                    note.pitch_bend.points.sort_by(|a, b| {
-                                        a.time_offset_ms
-                                            .partial_cmp(&b.time_offset_ms)
-                                            .unwrap_or(std::cmp::Ordering::Equal)
-                                    });
-
-                                    let simplified = PitchBendSolver::simplify_pitch_points(
-                                        &note.pitch_bend.points,
-                                        3.0,
-                                    );
-                                    note.pitch_bend.points = simplified;
-                                    state.continuous_edit_dirty = true;
-                                    on_note_changed();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Render OpenUtau-Grade Interactive Pitch Control Handles
-        let show_pitch_nodes = state.active_tool == EditTool::PitchDraw;
-
-        if show_pitch_nodes {
-            for (_h_idx, handle) in pending_pitch_handles.iter().enumerate() {
-                let is_hovered =
-                    mouse_interact_pos.map_or(false, |mpos| mpos.distance(handle.pos) <= 13.0);
-                let is_dragged = state.dragging_pitch_pt == Some((handle.note_idx, handle.pt_idx));
-
-                let radius = if is_dragged {
-                    6.5
-                } else if is_hovered {
-                    5.5
-                } else {
-                    4.0
-                };
-
-                let shape_char = match handle.shape.to_lowercase().as_str() {
-                    "l" => "L",
-                    "i" => "I",
-                    "o" => "O",
-                    "sp" | "h" => "SP",
-                    _ => "IO",
-                };
-
-                let (bg_color, ring_color) = if is_dragged {
-                    (theme.accent_c32(), theme.note_stroke_c32())
-                } else if is_hovered {
-                    (theme.note_hover_c32(), theme.note_stroke_c32())
-                } else if handle.is_custom {
-                    (
-                        theme.note_stroke_c32().linear_multiply(0.72),
-                        theme.note_stroke_c32(),
-                    )
-                } else {
-                    (
-                        theme.note_stroke_c32().linear_multiply(0.52),
-                        theme.note_stroke_c32().linear_multiply(0.82),
-                    )
-                };
-
-                painter.circle_filled(handle.pos, radius, bg_color);
-                painter.circle_stroke(handle.pos, radius, Stroke::new(1.2_f32, ring_color));
-
-                // Display shape badge text with exact cents if hovered or dragging
-                if is_hovered || is_dragged {
-                    let badge_text = if is_shift {
-                        format!("[{}] {:+.1}c", shape_char, handle.cents)
-                    } else {
-                        format!("[{}] {:+.0}c", shape_char, handle.cents)
-                    };
-                    let badge_font = egui::FontId::proportional(10.0);
-                    let badge_galley = painter.layout_no_wrap(
-                        badge_text.clone(),
-                        badge_font.clone(),
-                        theme.text_primary_c32(),
-                    );
-                    let badge_pos = Pos2::new(
-                        handle.pos.x - badge_galley.size().x * 0.5,
-                        handle.pos.y - radius - 18.0,
-                    );
-                    let badge_rect =
-                        Rect::from_min_size(badge_pos, badge_galley.size()).expand(3.0);
-
-                    painter.rect_filled(
-                        badge_rect,
-                        Rounding::same(3.0),
-                        theme.c32_alpha(theme.bg_panel, 225.0 / 255.0),
-                    );
-                    painter.rect_stroke(
-                        badge_rect,
-                        Rounding::same(3.0),
-                        Stroke::new(1.0_f32, theme.note_stroke_c32().linear_multiply(0.62)),
-                    );
-                    painter.text(
-                        badge_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        badge_text,
-                        badge_font,
-                        theme.text_primary_c32(),
-                    );
-                }
-            }
-        }
-
-        for (_pill_rect, _pill_bg, lyric, _text_color, is_selected, note_rect) in pending_lyric_tags {
             if note_rect.width() < 10.0 {
                 continue;
             }
@@ -2580,6 +1455,7 @@ pub(crate) fn draw_piano_roll(
             }
         }
 
+        let mut lyric_text_id = None;
         if let Some((idx, edit_rect, x_start, y_bottom)) = pending_lyric_edit {
             painter.rect_filled(
                 edit_rect.expand(2.0),
@@ -2595,6 +1471,7 @@ pub(crate) fn draw_piano_roll(
             let mut text_lost_focus = false;
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                 let text_id = ui.make_persistent_id(format!("note_lyric_text_edit_{}", idx));
+                lyric_text_id = Some(text_id);
 
                 if state.lyric_needs_select_all {
                     let char_count = state.lyric_buffer.chars().count();
@@ -2617,11 +1494,9 @@ pub(crate) fn draw_piano_roll(
                         .font(egui::FontId::proportional(13.0)),
                 );
 
-                let enter_pressed =
-                    text_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if !enter_pressed
-                    && ui.input(|i| !i.key_pressed(Key::Enter) && !i.key_pressed(Key::Escape))
-                {
+                if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Tab) || i.key_pressed(Key::Escape)) {
+                    text_resp.surrender_focus();
+                } else {
                     text_resp.request_focus();
                 }
                 text_lost_focus = text_resp.lost_focus();
@@ -2782,6 +1657,10 @@ pub(crate) fn draw_piano_roll(
             }
         }
 
+        if commit_lyric_edit.is_some() || (was_editing_lyric && state.editing_lyric_index.is_none()) {
+            if let Some(id) = lyric_text_id { ui.memory_mut(|memory| memory.surrender_focus(id)); }
+        }
+
         if let Some((idx, new_lyric, next_edit_idx)) = commit_lyric_edit {
             if idx < notes.len() && notes[idx].lyric != new_lyric {
                 on_before_change();
@@ -2927,26 +1806,69 @@ pub(crate) fn draw_piano_roll(
         }
 
         if state.active_tool == EditTool::Pointer || state.active_tool == EditTool::Pencil {
+            if let Some((drag_idx, init_x, init_offset, snapshot_saved)) =
+                state.dragging_note_consonant
+            {
+                if ui.input(|i| i.pointer.primary_down()) {
+                    if let Some(current_screen_pos) = ui
+                        .input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()))
+                        .filter(|pos| piano_roll_owns_pointer(ui.ctx(), piano_roll_layer_id, *pos))
+                    {
+                        let delta_px =
+                            (current_screen_pos.x + state.horizontal_scroll_offset) - init_x;
+                        if drag_idx < notes.len() && delta_px.abs() > 1.5 {
+                            if !snapshot_saved {
+                                on_before_change();
+                                state.dragging_note_consonant =
+                                    Some((drag_idx, init_x, init_offset, true));
+                            }
+                            let delta_ms = delta_px as f64 / state.px_per_ms as f64;
+                            let oto_c =
+                                state.oto_consonant_cache.get(drag_idx).copied().unwrap_or(0.0);
+                            crate::gui::phoneme_ruler::apply_consonant_timing_drag(
+                                &mut notes[drag_idx],
+                                oto_c,
+                                init_offset,
+                                delta_ms,
+                            );
+                            state.continuous_edit_dirty = true;
+                        }
+                    }
+                } else {
+                    state.dragging_note_consonant = None;
+                    if snapshot_saved {
+                        state.phoneme_cache_hash = 0;
+                        state.continuous_edit_dirty = false;
+                        on_note_changed();
+                    }
+                }
+            }
             if let (Some(drag_idx), Some(start_pos_canvas)) =
                 (state.dragging_note_idx, state.drag_start_pos)
             {
                 if ui.input(|i| i.pointer.primary_down()) {
                     if let Some(current_screen_pos) = ui
                         .input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()))
-                        .filter(|pos| {
-                            piano_roll_owns_pointer(ui.ctx(), piano_roll_layer_id, *pos)
-                        })
+                        .filter(|pos| piano_roll_owns_pointer(ui.ctx(), piano_roll_layer_id, *pos))
                     {
-                        let current_canvas_x = current_screen_pos.x - rect.min.x;
-                        let current_canvas_y = current_screen_pos.y - rect.min.y;
+                        let current_canvas_x =
+                            current_screen_pos.x + state.horizontal_scroll_offset;
+                        let current_canvas_y =
+                            current_screen_pos.y + state.vertical_scroll_offset;
                         let delta_x = current_canvas_x - start_pos_canvas.x;
                         let delta_y = current_canvas_y - start_pos_canvas.y;
                         let delta_ms = delta_x as f64 / state.px_per_ms as f64;
 
-                        // A click selects a note; only an actual pointer movement
-                        // starts an edit.  This prevents selection from silently
-                        // quantizing the note onto the grid.
-                        if drag_idx < notes.len() && (delta_x.abs() > 2.0 || delta_y.abs() > 2.0) {
+                        // A viewport or panel movement must never turn a click
+                        // into an edit. Latch real pointer movement so dragging
+                        // back to the press position also restores the note.
+                        state.note_drag_has_moved |= ui.input(|input| {
+                            input.pointer.press_origin().is_some_and(|origin| {
+                                let delta = current_screen_pos - origin;
+                                delta.x.abs() > 2.0 || delta.y.abs() > 2.0
+                            })
+                        });
+                        if drag_idx < notes.len() && state.note_drag_has_moved {
                             if state.dragging_is_resize {
                                 let raw_dur =
                                     (state.note_original_duration_ms + delta_ms).max(20.0);
@@ -3069,6 +1991,7 @@ pub(crate) fn draw_piano_roll(
                         })
                     };
                     state.dragging_note_idx = None;
+                    state.note_drag_has_moved = false;
                     state.drag_start_pos = None;
                     state.dragging_is_left_resize = false;
                     state.dragging_is_resize = false;
@@ -3083,6 +2006,8 @@ pub(crate) fn draw_piano_roll(
             }
         } else {
             state.dragging_note_idx = None;
+            state.note_drag_has_moved = false;
+            state.dragging_note_consonant = None;
             state.drag_start_pos = None;
             state.dragging_is_left_resize = false;
             state.dragging_is_resize = false;
@@ -3206,10 +2131,73 @@ pub(crate) fn draw_piano_roll(
                 && state.editing_lyric_index.is_none()
             {
                 match state.active_tool {
+                    EditTool::Audition => {
+                        if ui.input(|i| i.pointer.primary_pressed()) {
+                            let key_idx = ((mpos.y - grid_start_y) / state.row_height).floor() as u8;
+                            let midi = state.max_midi.saturating_sub(key_idx)
+                                .clamp(state.min_midi, state.max_midi);
+                            on_preview_freq(midi_to_freq(midi as f64));
+                        }
+                    }
+
+                    EditTool::Chord => {
+                        if ui.input(|i| i.pointer.primary_pressed()) && state.dragging_note_idx.is_none() {
+                            let click_x = mpos.x - (rect.min.x + keyboard_width);
+                            let start_ms = apply_snap_with_zoom(
+                                (click_x / state.px_per_ms) as f64,
+                                snap_option,
+                                bpm,
+                                state.px_per_ms,
+                            ).max(0.0);
+                            let key_idx = ((mpos.y - grid_start_y) / state.row_height).floor() as u8;
+                            let root_midi = state.max_midi.saturating_sub(key_idx)
+                                .clamp(state.min_midi, state.max_midi);
+                            let intervals = state.chord_quality.intervals();
+                            let pitches: Vec<u8> = intervals.iter()
+                                .filter_map(|interval| root_midi.checked_add(*interval))
+                                .filter(|midi| *midi <= state.max_midi)
+                                .collect();
+                            let pitches_to_insert: Vec<u8> = pitches.into_iter().filter(|midi| {
+                                !notes.iter().any(|note| {
+                                    note.midi_key() == *midi
+                                        && (note.position_ms - start_ms).abs() < 1.0
+                                })
+                            }).collect();
+                            if !pitches_to_insert.is_empty() {
+                                on_before_change();
+                                state.selected_note_indices.clear();
+                                let mut root_note_index = None;
+                                for midi in pitches_to_insert {
+                                    let mut note = UNote::new(
+                                        &state.default_note_lyric,
+                                        midi_to_note_name(midi),
+                                        start_ms,
+                                        state.default_note_duration_ms.max(1.0),
+                                    );
+                                    note.expressions.dynamics = state.default_note_dynamics;
+                                    note.expressions.volume = state.default_note_volume;
+                                    note.expressions.attack = state.default_note_attack;
+                                    note.expressions.decay = state.default_note_decay;
+                                    notes.push(note);
+                                    let new_index = notes.len() - 1;
+                                    state.selected_note_indices.insert(new_index);
+                                    if midi == root_midi {
+                                        root_note_index = Some(new_index);
+                                    }
+                                }
+                                state.selected_note_index = root_note_index
+                                    .or_else(|| state.selected_note_indices.iter().next().copied());
+                                on_preview_freq(midi_to_freq(root_midi as f64));
+                                on_note_changed();
+                            }
+                        }
+                    }
+
                     EditTool::Pointer => {
                         if response.drag_started()
                             && !interacted_with_note_or_ui
                             && state.dragging_note_idx.is_none()
+                            && state.dragging_note_consonant.is_none()
                         {
                             let canvas_start = Pos2::new(mpos.x - rect.min.x, mpos.y - rect.min.y);
                             state.marquee_start = Some(canvas_start);
@@ -3219,6 +2207,7 @@ pub(crate) fn draw_piano_roll(
                         if response.clicked()
                             && !interacted_with_note_or_ui
                             && state.dragging_note_idx.is_none()
+                            && state.dragging_note_consonant.is_none()
                         {
                             let click_x = mpos.x - (rect.min.x + keyboard_width);
                             let raw_t = (click_x / state.px_per_ms) as f64;
@@ -3282,23 +2271,30 @@ pub(crate) fn draw_piano_roll(
                         if ui.input(|i| i.pointer.primary_down()) && !interacted_with_note_or_ui {
                             let click_x = mpos.x - (rect.min.x + keyboard_width);
                             let raw_start_ms = (click_x / state.px_per_ms) as f64;
-                            let snap_step_ms = snap_option.step_ms_with_zoom(bpm, state.px_per_ms).unwrap_or(250.0);
+                            let snap_step_ms = snap_option
+                                .step_ms_with_zoom(bpm, state.px_per_ms)
+                                .unwrap_or(250.0);
                             let snapped_ms = apply_snap_with_zoom(
                                 raw_start_ms,
                                 snap_option,
                                 bpm,
                                 state.px_per_ms,
-                            ).max(0.0);
+                            )
+                            .max(0.0);
                             let key_idx =
                                 ((mpos.y - grid_start_y) / state.row_height).floor() as u8;
                             let click_midi = (state.max_midi.saturating_sub(key_idx))
                                 .clamp(state.min_midi, state.max_midi);
 
-                            if state.brush_last_painted_key_and_time != Some((click_midi, snapped_ms)) {
-                                state.brush_last_painted_key_and_time = Some((click_midi, snapped_ms));
+                            if state.brush_last_painted_key_and_time
+                                != Some((click_midi, snapped_ms))
+                            {
+                                state.brush_last_painted_key_and_time =
+                                    Some((click_midi, snapped_ms));
                                 let exists = notes.iter().any(|n| {
                                     n.midi_key() == click_midi
-                                        && (n.position_ms - snapped_ms).abs() < (snap_step_ms * 0.45)
+                                        && (n.position_ms - snapped_ms).abs()
+                                            < (snap_step_ms * 0.45)
                                 });
                                 if !exists {
                                     on_before_change();
@@ -3349,7 +2345,8 @@ pub(crate) fn draw_piano_roll(
                     EditTool::Annotation => {
                         let click_x = mpos.x - (rect.min.x + keyboard_width);
                         let mouse_ms = (click_x / state.px_per_ms) as f64;
-                        let midi_f = (state.max_midi as f64) - ((mpos.y - grid_start_y) / state.row_height) as f64;
+                        let midi_f = (state.max_midi as f64)
+                            - ((mpos.y - grid_start_y) / state.row_height) as f64;
 
                         if ui.input(|i| i.pointer.primary_pressed()) {
                             match state.active_annotation_tool {
@@ -3357,50 +2354,99 @@ pub(crate) fn draw_piano_roll(
                                 | crate::gui::types::AnnotationSubTool::Highlighter => {
                                     state.active_drawing_stroke = Some(vec![(mouse_ms, midi_f)]);
                                 }
-                                crate::gui::types::AnnotationSubTool::TextNote => {
+                                crate::gui::types::AnnotationSubTool::Line
+                                | crate::gui::types::AnnotationSubTool::Rectangle
+                                | crate::gui::types::AnnotationSubTool::Ellipse => {
+                                    state.active_annotation_start = Some((mouse_ms, midi_f));
+                                    state.active_drawing_stroke = Some(vec![(mouse_ms, midi_f)]);
+                                }
+                                crate::gui::types::AnnotationSubTool::TextNote
+                                | crate::gui::types::AnnotationSubTool::Number
+                                | crate::gui::types::AnnotationSubTool::Countdown => {
                                     on_before_change();
                                     let now_ms = ui.input(|i| i.time) * 1000.0;
-                                    let id = format!("note_{}", now_ms as u64);
-                                    project_annotations.push(crate::project::model::UPianoRollAnnotation {
-                                        id,
-                                        track_index: None,
-                                        kind: crate::project::model::AnnotationKind::TextNote {
-                                            time_ms: mouse_ms,
-                                            midi_pitch: midi_f,
-                                            text: "Anotação...".to_string(),
-                                            color: state.active_annotation_color,
-                                        },
-                                        created_at_ms: now_ms,
-                                    });
+                                    let (countdown_bars, text) = match state.active_annotation_tool {
+                                        crate::gui::types::AnnotationSubTool::Number => (0, state.annotation_next_number.to_string()),
+                                        crate::gui::types::AnnotationSubTool::Countdown => (state.annotation_countdown_bars.max(1), String::new()),
+                                        _ => (0, if state.annotation_text.trim().is_empty() { "Anotação".to_string() } else { state.annotation_text.clone() }),
+                                    };
+                                    if countdown_bars > 0 {
+                                        let bar_ms = 60000.0 / bpm.max(1.0)
+                                            * 4.0 / f64::from(time_signature_denominator.max(1))
+                                            * f64::from(time_signature_numerator.max(1));
+                                        for index in 0..countdown_bars {
+                                            let label = (countdown_bars - index).to_string();
+                                            project_annotations.push(crate::project::model::UPianoRollAnnotation {
+                                                id: format!("countdown_{}_{}", now_ms as u64, index),
+                                                track_index: None,
+                                                kind: crate::project::model::AnnotationKind::TextNote {
+                                                    time_ms: mouse_ms + f64::from(index) * bar_ms,
+                                                    midi_pitch: midi_f,
+                                                    text: label,
+                                                    color: state.active_annotation_color,
+                                                    font_size: (state.annotation_font_size + 4.0).clamp(12.0, 48.0),
+                                                    monospace: true,
+                                                },
+                                                created_at_ms: now_ms,
+                                            });
+                                        }
+                                    } else {
+                                        let is_number = state.active_annotation_tool == crate::gui::types::AnnotationSubTool::Number;
+                                        project_annotations.push(crate::project::model::UPianoRollAnnotation {
+                                            id: format!("annotation_{}", now_ms as u64),
+                                            track_index: None,
+                                            kind: crate::project::model::AnnotationKind::TextNote {
+                                                time_ms: mouse_ms,
+                                                midi_pitch: midi_f,
+                                                text,
+                                                color: state.active_annotation_color,
+                                                font_size: if is_number { state.annotation_font_size.max(16.0) } else { state.annotation_font_size },
+                                                monospace: is_number || state.annotation_font_monospace,
+                                            },
+                                            created_at_ms: now_ms,
+                                        });
+                                        if is_number {
+                                            state.annotation_next_number = state.annotation_next_number.saturating_add(1);
+                                        }
+                                    }
                                     on_note_changed();
                                 }
                                 crate::gui::types::AnnotationSubTool::Eraser => {
-                                    let initial_len = project_annotations.len();
-                                    project_annotations.retain(|ann| {
-                                        match &ann.kind {
-                                            crate::project::model::AnnotationKind::Drawing { points, .. } => {
-                                                !points.iter().any(|pt| {
-                                                    let dt = (pt.0 - mouse_ms).abs() * state.px_per_ms as f64;
-                                                    let dy = (pt.1 - midi_f).abs() * state.row_height as f64;
-                                                    (dt * dt + dy * dy).sqrt() < 24.0
-                                                })
-                                            }
-                                            crate::project::model::AnnotationKind::TextNote { time_ms, midi_pitch, .. } => {
-                                                let dt = (time_ms - mouse_ms).abs() * state.px_per_ms as f64;
-                                                let dy = (midi_pitch - midi_f).abs() * state.row_height as f64;
-                                                (dt * dt + dy * dy).sqrt() >= 30.0
-                                            }
-                                        }
-                                    });
-                                    if project_annotations.len() != initial_len {
-                                        on_before_change();
-                                        on_note_changed();
-                                    }
+                                    state.annotation_erase_changed = false;
                                 }
+                            }
+                        } else if state.active_annotation_tool == crate::gui::types::AnnotationSubTool::Eraser
+                            && ui.input(|i| i.pointer.primary_down())
+                        {
+                            let hit_indices: std::collections::HashSet<usize> = project_annotations
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(index, annotation)| {
+                                    annotations::hit_test(annotation, mouse_ms, midi_f, state.px_per_ms, state.row_height)
+                                        .then_some(index)
+                                })
+                                .collect();
+                            if !hit_indices.is_empty() {
+                                // One undo step covers the full eraser drag.
+                                if !state.annotation_erase_changed {
+                                    on_before_change();
+                                    state.annotation_erase_changed = true;
+                                }
+                                let mut index = 0;
+                                project_annotations.retain(|_| {
+                                    let keep = !hit_indices.contains(&index);
+                                    index += 1;
+                                    keep
+                                });
+                                on_note_changed();
                             }
                         } else if ui.input(|i| i.pointer.primary_down()) {
                             if let Some(ref mut stroke) = state.active_drawing_stroke {
-                                if let Some(last) = stroke.last() {
+                                if state.active_annotation_start.is_some() {
+                                    if let Some(last) = stroke.last_mut() {
+                                        *last = (mouse_ms, midi_f);
+                                    }
+                                } else if let Some(last) = stroke.last() {
                                     let dt = (last.0 - mouse_ms).abs() * state.px_per_ms as f64;
                                     let dy = (last.1 - midi_f).abs() * state.row_height as f64;
                                     if dt * dt + dy * dy > 8.0 {
@@ -3409,23 +2455,43 @@ pub(crate) fn draw_piano_roll(
                                 }
                             }
                         } else if ui.input(|i| i.pointer.primary_released()) {
-                            if let Some(stroke) = state.active_drawing_stroke.take() {
+                            state.annotation_erase_changed = false;
+                            if let Some(start) = state.active_annotation_start.take() {
+                                let end = state.active_drawing_stroke.take()
+                                    .and_then(|points| points.last().copied())
+                                    .unwrap_or(start);
+                                let shape = match state.active_annotation_tool {
+                                    crate::gui::types::AnnotationSubTool::Line => Some(crate::project::model::AnnotationShape::Line),
+                                    crate::gui::types::AnnotationSubTool::Rectangle => Some(crate::project::model::AnnotationShape::Rectangle),
+                                    crate::gui::types::AnnotationSubTool::Ellipse => Some(crate::project::model::AnnotationShape::Ellipse),
+                                    _ => None,
+                                };
+                                if let Some(shape) = shape {
+                                    on_before_change();
+                                    let now_ms = ui.input(|i| i.time) * 1000.0;
+                                    project_annotations.push(crate::project::model::UPianoRollAnnotation {
+                                        id: format!("geometry_{}", now_ms as u64),
+                                        track_index: None,
+                                        kind: crate::project::model::AnnotationKind::Geometry {
+                                            start, end, color: state.active_annotation_color,
+                                            width: state.active_annotation_width, shape, filled: false,
+                                        },
+                                        created_at_ms: now_ms,
+                                    });
+                                    on_note_changed();
+                                }
+                            } else if let Some(stroke) = state.active_drawing_stroke.take() {
                                 if stroke.len() >= 2 {
                                     on_before_change();
                                     let now_ms = ui.input(|i| i.time) * 1000.0;
-                                    let id = format!("ann_{}", now_ms as u64);
-                                    let is_highlighter = matches!(
-                                        state.active_annotation_tool,
-                                        crate::gui::types::AnnotationSubTool::Highlighter
-                                    );
+                                    let is_highlighter = matches!(state.active_annotation_tool,
+                                        crate::gui::types::AnnotationSubTool::Highlighter);
                                     project_annotations.push(crate::project::model::UPianoRollAnnotation {
-                                        id,
+                                        id: format!("ann_{}", now_ms as u64),
                                         track_index: None,
                                         kind: crate::project::model::AnnotationKind::Drawing {
-                                            points: stroke,
-                                            color: state.active_annotation_color,
-                                            width: state.active_annotation_width,
-                                            is_highlighter,
+                                            points: stroke, color: state.active_annotation_color,
+                                            width: state.active_annotation_width, is_highlighter,
                                         },
                                         created_at_ms: now_ms,
                                     });
@@ -3565,12 +2631,10 @@ pub(crate) fn draw_piano_roll(
             || state.dragging_loop_window
             || state.loop_enabled
         {
-            let loop_in_x = rect.min.x
-                + keyboard_width
-                + (state.loop_start_ms * state.px_per_ms as f64) as f32;
-            let loop_out_x = rect.min.x
-                + keyboard_width
-                + (state.loop_end_ms * state.px_per_ms as f64) as f32;
+            let loop_in_x =
+                rect.min.x + keyboard_width + (state.loop_start_ms * state.px_per_ms as f64) as f32;
+            let loop_out_x =
+                rect.min.x + keyboard_width + (state.loop_end_ms * state.px_per_ms as f64) as f32;
             let is_dragging = state.dragging_loop_pin_in
                 || state.dragging_loop_pin_out
                 || state.dragging_loop_window;
@@ -3585,13 +2649,19 @@ pub(crate) fn draw_piano_roll(
 
             if loop_in_x >= sticky_key_x + keyboard_width && loop_in_x <= visible_clip.max.x {
                 painter.line_segment(
-                    [Pos2::new(loop_in_x, keys_y_min), Pos2::new(loop_in_x, keys_y_max)],
+                    [
+                        Pos2::new(loop_in_x, keys_y_min),
+                        Pos2::new(loop_in_x, keys_y_max),
+                    ],
                     Stroke::new(if is_dragging { 1.5_f32 } else { 1.0_f32 }, guide_color),
                 );
             }
             if loop_out_x >= sticky_key_x + keyboard_width && loop_out_x <= visible_clip.max.x {
                 painter.line_segment(
-                    [Pos2::new(loop_out_x, keys_y_min), Pos2::new(loop_out_x, keys_y_max)],
+                    [
+                        Pos2::new(loop_out_x, keys_y_min),
+                        Pos2::new(loop_out_x, keys_y_max),
+                    ],
                     Stroke::new(if is_dragging { 1.5_f32 } else { 1.0_f32 }, guide_color),
                 );
             }
@@ -3657,6 +2727,7 @@ pub(crate) fn draw_piano_roll(
 
     processed_waveform::draw(
         ui,
+        notes,
         state,
         scroll_output.inner_rect,
         keyboard_width,
@@ -3680,22 +2751,4 @@ pub(crate) fn draw_piano_roll(
     );
 
     note_properties::draw(ui, notes, state, theme, lang, on_note_changed);
-}
-
-fn marker_color(value: Option<&str>, theme: &ThemeConfig) -> Color32 {
-    let Some(value) = value else {
-        return theme.marker_c32();
-    };
-    let bytes = value.as_bytes();
-    if bytes.len() == 7 && bytes.first() == Some(&b'#') {
-        let parse = |start| {
-            std::str::from_utf8(&bytes[start..start + 2])
-                .ok()
-                .and_then(|chunk| u8::from_str_radix(chunk, 16).ok())
-        };
-        if let (Some(red), Some(green), Some(blue)) = (parse(1), parse(3), parse(5)) {
-            return Color32::from_rgb(red, green, blue);
-        }
-    }
-    theme.marker_c32()
 }

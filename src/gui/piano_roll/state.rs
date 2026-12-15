@@ -1,5 +1,44 @@
 use crate::gui::types::{AutoScrollMode, EditTool, GridSnapOption, PitchSubTool};
 use crate::project::model::{UNote, UPitchBendPoint};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PitchVibratoGesture {
+    pub note_index: usize,
+    pub start_time_ms: f64,
+    pub current_time_ms: f64,
+    pub start_pitch_midi: f64,
+    pub current_pitch_midi: f64,
+}
+
+impl PitchVibratoGesture {
+    pub fn values(self, note_duration_ms: f64) -> Option<(f64, f64)> {
+        if !note_duration_ms.is_finite() || note_duration_ms <= 0.0 {
+            return None;
+        }
+        let length_pct = ((self.current_time_ms - self.start_time_ms).abs() / note_duration_ms
+            * 100.0)
+            .clamp(0.0, 100.0);
+        let depth_cents =
+            ((self.current_pitch_midi - self.start_pitch_midi).abs() * 100.0).clamp(0.0, 200.0);
+        Some((length_pct, depth_cents))
+    }
+}
+
+pub fn apply_pitch_vibrato_gesture(note: &mut UNote, gesture: PitchVibratoGesture) -> bool {
+    let Some((length_pct, depth_cents)) = gesture.values(note.duration_ms) else {
+        return false;
+    };
+    if length_pct < 0.5 {
+        return false;
+    }
+    let changed = (note.vibrato.length_pct - length_pct).abs() > f64::EPSILON
+        || (note.vibrato.depth_cents - depth_cents).abs() > f64::EPSILON;
+    if changed {
+        note.vibrato.length_pct = length_pct;
+        note.vibrato.depth_cents = depth_cents;
+    }
+    changed
+}
 use eframe::egui::{Pos2, Rect};
 use std::collections::HashSet;
 use std::sync::{OnceLock, RwLock};
@@ -20,6 +59,14 @@ pub struct CachedPhoneme {
     pub alias: String,
     pub relative_position_ms: f64,
     pub duration_ms: f64,
+    /// Expressions after phonemizer inheritance and indexed overrides.
+    pub expressions: crate::project::model::UExpressions,
+    /// Flags resolved for this phone, including per-phone flag overrides.
+    pub flags: String,
+    /// Per-phone envelope and vibrato after indexed overrides.
+    pub envelope: crate::dsp::envelope::UtauEnvelope,
+    pub vibrato: crate::dsp::pitch::VibratoParam,
+    pub has_dynamics_override: bool,
     pub preutter_ms: f64,
     pub overlap_ms: f64,
     pub tail_intrude_ms: f64,
@@ -244,6 +291,22 @@ pub enum ParameterTab {
     VibratoLength,
     VibratoDepth,
     VibratoPeriod,
+    Growl,
+    Shape,
+    // Tainah-rt acoustic flag expressions:
+    Tension,
+    Airiness,
+    Warmth,
+    AttackEdge,
+    DeEsser,
+    Saturation,
+    Humanize,
+    AdaptiveLarynx,
+    Nasality,
+    SingersFormant,
+    Rhotic,
+    VowelOpening,
+    VowelFronting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -260,10 +323,14 @@ pub enum ContextMenuCategory {
 }
 
 pub struct PianoRollState {
+    pub(crate) batch_tools: super::batch_tools::BatchToolState,
     pub timbre_drag: Option<Pos2>,
     pub timbre_changed: bool,
+    pub timbre_automation_mode: bool,
+    pub timbre_point_drag: Option<usize>,
     pub selected_note_index: Option<usize>,
     pub selected_note_indices: HashSet<usize>,
+    pub active_part_index: Option<usize>,
     pub active_scale: MusicalScale,
     pub scale_root_key: u8,
     pub show_minimap: bool,
@@ -274,7 +341,6 @@ pub struct PianoRollState {
     pub editing_phoneme_index: Option<(usize, usize)>,
     pub phoneme_buffer: String,
     pub phoneme_needs_select_all: bool,
-    pub selected_copaiba_alias: Option<(String, String)>,
     pub autocomplete_selected_idx: usize,
     pub autocomplete_cache_key: String,
     pub autocomplete_candidates: Vec<String>,
@@ -288,6 +354,7 @@ pub struct PianoRollState {
     pub dragging_is_resize: bool,
     pub dragging_is_left_resize: bool,
     pub drag_start_pos: Option<Pos2>,
+    pub note_drag_has_moved: bool,
     pub note_original_start_ms: f64,
     pub note_original_duration_ms: f64,
     pub note_original_midi: u8,
@@ -296,11 +363,10 @@ pub struct PianoRollState {
     pub marquee_current: Option<Pos2>,
     pub creating_note_idx: Option<usize>,
     pub active_tool: EditTool,
+    pub chord_quality: crate::gui::types::ChordQuality,
     pub pitch_sub_tool: PitchSubTool,
     pub pitch_line_start: Option<(f64, f64)>, // (abs_time_ms, abs_midi)
-    /// Anchor captured when a vibrato brush stroke starts. The vertical
-    /// position chooses the centre pitch, never an accidental depth.
-    pub vibrato_brush_center: Option<f64>, // abs_midi
+    pub pitch_vibrato_gesture: Option<PitchVibratoGesture>,
     pub auto_scroll_mode: AutoScrollMode,
     pub default_note_duration_ms: f64,
     pub default_note_lyric: String,
@@ -334,6 +400,13 @@ pub struct PianoRollState {
     pub active_annotation_color: [u8; 4],
     pub active_annotation_width: f32,
     pub active_drawing_stroke: Option<Vec<(f64, f64)>>,
+    pub active_annotation_start: Option<(f64, f64)>,
+    pub annotation_text: String,
+    pub annotation_font_monospace: bool,
+    pub annotation_font_size: f32,
+    pub annotation_next_number: u32,
+    pub annotation_countdown_bars: u8,
+    pub annotation_erase_changed: bool,
     pub editing_text_annotation_id: Option<String>,
     pub editing_text_annotation_buffer: String,
     pub brush_last_painted_key_and_time: Option<(u8, f64)>,
@@ -361,6 +434,7 @@ pub struct PianoRollState {
     pub request_legato: bool,
     pub request_clean_pitch_suffixes: bool,
     pub request_rephonemize: bool,
+    pub request_rephonemize_note_indices: Option<Vec<usize>>,
     pub request_humanize: bool,
     pub request_invert_retrograde: bool,
     pub request_invert_intervals: bool,
@@ -386,6 +460,8 @@ pub struct PianoRollState {
     pub vertical_follow_user_override: bool,
     pub initial_scrolled: bool,
     pub properties_window_for_note: Option<usize>,
+    pub(crate) property_edit_snapshot: Option<(usize, UNote)>,
+    pub(crate) property_project_snapshot: Option<Box<crate::project::model::UProject>>,
     pub context_menu_note_idx: Option<usize>,
     pub context_menu_pos: Option<Pos2>,
     pub context_menu_hovered_category: Option<ContextMenuCategory>,
@@ -411,10 +487,13 @@ pub struct PianoRollState {
     pub oto_preutter_cache: Vec<f64>,
     pub oto_overlap_cache: Vec<f64>,
     pub phoneme_cache_hash: u64,
+    pub(super) phoneme_cache_context_hash: u64,
+    pub(super) phoneme_cache_notes: Vec<UNote>,
     pub pitch_brush_raw_stroke: Vec<(f64, f64)>, // (abs_time_ms, abs_midi)
     /// Blend applied by the interactive pitch smoother (0 = none, 1 = full).
     pub pitch_smooth_intensity: f32,
     pub dragging_phoneme_handle: Option<(usize, u8, f32, f64)>,
+    pub dragging_note_consonant: Option<(usize, f32, f64, bool)>,
     pub dragging_subphoneme_boundary: Option<(usize, usize, f32, f64)>,
     /// DiffSinger phone onset drag: (note index, phone index, starting offset).
     pub dragging_diffsinger_phone_onset: Option<(usize, usize, f64)>,
@@ -730,8 +809,12 @@ impl Default for PianoRollState {
         Self {
             timbre_drag: None,
             timbre_changed: false,
+            batch_tools: super::batch_tools::BatchToolState::default(),
+            timbre_automation_mode: false,
+            timbre_point_drag: None,
             selected_note_index: None,
             selected_note_indices: HashSet::new(),
+            active_part_index: None,
             active_scale: MusicalScale::Chromatic,
             scale_root_key: 0,
             show_minimap: true,
@@ -743,7 +826,6 @@ impl Default for PianoRollState {
             editing_phoneme_index: None,
             phoneme_buffer: String::new(),
             phoneme_needs_select_all: false,
-            selected_copaiba_alias: None,
             autocomplete_selected_idx: 0,
             autocomplete_cache_key: String::new(),
             autocomplete_candidates: Vec::new(),
@@ -757,6 +839,7 @@ impl Default for PianoRollState {
             dragging_is_resize: false,
             dragging_is_left_resize: false,
             drag_start_pos: None,
+            note_drag_has_moved: false,
             note_original_start_ms: 0.0,
             note_original_duration_ms: 0.0,
             note_original_midi: 60,
@@ -765,9 +848,10 @@ impl Default for PianoRollState {
             marquee_current: None,
             creating_note_idx: None,
             active_tool: EditTool::Pointer,
+            chord_quality: crate::gui::types::ChordQuality::Major,
             pitch_sub_tool: PitchSubTool::Freehand,
             pitch_line_start: None,
-            vibrato_brush_center: None,
+            pitch_vibrato_gesture: None,
             auto_scroll_mode: AutoScrollMode::PageScroll,
             default_note_duration_ms: 480.0,
             default_note_lyric: "ka".to_string(),
@@ -801,6 +885,13 @@ impl Default for PianoRollState {
             active_annotation_color: [255, 140, 60, 220],
             active_annotation_width: 2.5,
             active_drawing_stroke: None,
+            active_annotation_start: None,
+            annotation_text: "Anotação".to_string(),
+            annotation_font_monospace: false,
+            annotation_font_size: 14.0,
+            annotation_next_number: 1,
+            annotation_countdown_bars: 4,
+            annotation_erase_changed: false,
             editing_text_annotation_id: None,
             editing_text_annotation_buffer: String::new(),
             brush_last_painted_key_and_time: None,
@@ -828,6 +919,7 @@ impl Default for PianoRollState {
             request_legato: false,
             request_clean_pitch_suffixes: false,
             request_rephonemize: false,
+            request_rephonemize_note_indices: None,
             request_humanize: false,
             request_invert_retrograde: false,
             request_invert_intervals: false,
@@ -850,6 +942,8 @@ impl Default for PianoRollState {
             vertical_follow_user_override: false,
             initial_scrolled: false,
             properties_window_for_note: None,
+            property_edit_snapshot: None,
+            property_project_snapshot: None,
             context_menu_note_idx: None,
             context_menu_pos: None,
             context_menu_hovered_category: None,
@@ -869,9 +963,12 @@ impl Default for PianoRollState {
             oto_preutter_cache: Vec::new(),
             oto_overlap_cache: Vec::new(),
             phoneme_cache_hash: 0,
+            phoneme_cache_context_hash: 0,
+            phoneme_cache_notes: Vec::new(),
             pitch_brush_raw_stroke: Vec::new(),
             pitch_smooth_intensity: 0.30,
             dragging_phoneme_handle: None,
+            dragging_note_consonant: None,
             dragging_subphoneme_boundary: None,
             dragging_diffsinger_phone_onset: None,
             right_click_reset_active: false,
@@ -1093,10 +1190,11 @@ mod tests {
     #[test]
     fn progressive_chunks_share_absolute_buckets_at_boundaries() {
         let mut state = PianoRollState::default();
-        // At 1 kHz the default 2 ms bucket contains both chunks.  The second
-        // chunk must merge into bucket 0 instead of creating a second point.
-        state.merge_rendered_waveform(&[0.2, 0.2], 1_000, 1, 0.0);
-        state.merge_rendered_waveform(&[-0.8], 1_000, 1, 1.0);
+        // Both chunks fit in the smallest supported 1 ms bucket, regardless
+        // of the resolution configured by other editor tests in this process.
+        // The second chunk must merge into bucket 0, not create a new point.
+        state.merge_rendered_waveform(&[0.2, 0.2], 44_100, 1, 0.0);
+        state.merge_rendered_waveform(&[-0.8], 44_100, 1, 1000.0 / 44_100.0);
 
         assert_eq!(state.rendered_waveform_peaks.len(), 1);
         assert_eq!(state.rendered_waveform_peaks[0].0, 0.0);
@@ -1167,12 +1265,70 @@ mod tests {
     }
 
     #[test]
+    fn pitch_point_insertion_preserves_vibrato_parameters() {
+        let mut note = UNote::new("a", "C4", 0.0, 480.0);
+        note.vibrato.length_pct = 65.0;
+        note.vibrato.depth_cents = 54.0;
+        note.vibrato.period_ms = 160.0;
+        let original_vibrato = note.vibrato.clone();
+
+        insert_pitch_point(&mut note, 120.0, 275.0);
+
+        assert_eq!(note.vibrato.length_pct, original_vibrato.length_pct);
+        assert_eq!(note.vibrato.depth_cents, original_vibrato.depth_cents);
+        assert_eq!(note.vibrato.period_ms, original_vibrato.period_ms);
+    }
+
+    #[test]
     fn openutau_pitch_shapes_are_normalized_without_changing_the_file_model() {
         assert_eq!(canonical_pitch_shape("s"), "io");
         assert_eq!(canonical_pitch_shape("linear"), "l");
         assert_eq!(canonical_pitch_shape("ease-in"), "i");
         assert_eq!(canonical_pitch_shape("r"), "o");
         assert_eq!(canonical_pitch_shape("hermite"), "sp");
+    }
+
+    #[test]
+    fn vibrato_gesture_changes_only_vibrato_and_maps_span_to_tail_length() {
+        let mut note = UNote::new("a", "C4", 100.0, 500.0);
+        note.vibrato.period_ms = 180.0;
+        note.pitch_bend.points.push(UPitchBendPoint {
+            time_offset_ms: 120.0,
+            pitch_offset_cents: 35.0,
+            shape: "s".to_string(),
+        });
+        let original_pitch = note.pitch_bend.points.clone();
+
+        let gesture = PitchVibratoGesture {
+            note_index: 0,
+            start_time_ms: 250.0,
+            current_time_ms: 500.0,
+            start_pitch_midi: 60.0,
+            current_pitch_midi: 60.42,
+        };
+        assert!(apply_pitch_vibrato_gesture(&mut note, gesture));
+
+        assert!((note.vibrato.length_pct - 50.0).abs() < 0.01);
+        assert!((note.vibrato.depth_cents - 42.0).abs() < 0.01);
+        assert_eq!(note.vibrato.period_ms, 180.0);
+        assert_eq!(note.pitch_bend.points, original_pitch);
+    }
+
+    #[test]
+    fn vibrato_gesture_rejects_zero_length_without_mutating_pitch() {
+        let mut note = UNote::new("a", "C4", 0.0, 500.0);
+        let original_vibrato = note.vibrato.clone();
+        let gesture = PitchVibratoGesture {
+            note_index: 0,
+            start_time_ms: 200.0,
+            current_time_ms: 200.0,
+            start_pitch_midi: 60.0,
+            current_pitch_midi: 60.5,
+        };
+
+        assert!(!apply_pitch_vibrato_gesture(&mut note, gesture));
+        assert_eq!(note.vibrato.length_pct, original_vibrato.length_pct);
+        assert!(note.pitch_bend.points.is_empty());
     }
 
     #[test]

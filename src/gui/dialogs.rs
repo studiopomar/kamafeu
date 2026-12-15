@@ -1,7 +1,6 @@
 mod autopitch;
 mod batch_lyrics;
 mod command_palette;
-mod copaiba;
 mod export_dialog;
 mod export_options_dialog;
 mod folder_picker;
@@ -13,9 +12,11 @@ mod project;
 mod project_diagnostics;
 mod recovery_snapshots;
 mod shortcuts_guide;
+pub mod singer_picker_popover;
 mod singers_gallery;
 mod templates;
 mod theme_customizer;
+mod utau_guide;
 mod voicebank;
 
 use super::KamafeuStudioApp;
@@ -36,12 +37,12 @@ impl KamafeuStudioApp {
         self.show_fx_rack_dialog(ctx);
         self.show_lyrics_dialog(ctx);
         self.show_humanize_dialog(ctx);
-        self.show_copaiba(ctx);
         self.show_packages_window(ctx);
         self.show_shortcuts_guide(ctx);
         self.show_batch_lyrics(ctx);
         self.show_singers_gallery(ctx);
         self.show_autopitch(ctx);
+        self.show_utau_guide(ctx);
         self.show_export_options_dialog(ctx);
         self.show_export_dialog(ctx);
         self.show_folder_picker(ctx);

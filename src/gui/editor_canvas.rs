@@ -6,7 +6,9 @@ use eframe::egui::Frame;
 
 impl KamafeuStudioApp {
     pub(super) fn update_editor_canvas(&mut self, ctx: &egui::Context) {
-        let text_input_owns_keyboard = ctx.wants_keyboard_input();
+        let text_input_owns_keyboard = crate::gui::history::text_edit_has_focus(ctx);
+        let inline_editing = self.piano_roll_state.editing_lyric_index.is_some()
+            || self.piano_roll_state.editing_phoneme_index.is_some();
         // Capture o projeto antes do evento que pode iniciar uma edição. O
         // callback do piano roll é processado depois do desenho do frame, quando
         // a nota já pode ter sido alterada; clonar ali produzia estados parciais.
@@ -14,21 +16,25 @@ impl KamafeuStudioApp {
             .input(|input| {
                 let pointer_started =
                     input.pointer.primary_pressed() || input.pointer.secondary_pressed();
-                let edit_key_started = !text_input_owns_keyboard && [
-                    egui::Key::Enter,
-                    egui::Key::Tab,
-                    egui::Key::Delete,
-                    egui::Key::Backspace,
-                    egui::Key::ArrowUp,
-                    egui::Key::ArrowDown,
-                ]
-                .into_iter()
-                .any(|key| input.key_pressed(key));
-                pointer_started || edit_key_started
+                let edit_key_started = !text_input_owns_keyboard
+                    && [
+                        egui::Key::Enter,
+                        egui::Key::Tab,
+                        egui::Key::Delete,
+                        egui::Key::Backspace,
+                        egui::Key::ArrowUp,
+                        egui::Key::ArrowDown,
+                    ]
+                    .into_iter()
+                    .any(|key| input.key_pressed(key));
+                let inline_commit = inline_editing
+                    && (input.key_pressed(egui::Key::Enter)
+                        || input.key_pressed(egui::Key::Tab)
+                        || input.pointer.any_released());
+                pointer_started || edit_key_started || inline_commit
             })
             .then(|| self.project.clone());
 
-        let mut ruler_alias_to_edit: Option<(String, String)> = None;
         let is_modular =
             self.config.layout.modular_workspace && !self.piano_roll_state.is_maximized;
         let window_title = self.config.language.tr("Piano Roll", "Piano Roll");
@@ -41,11 +47,7 @@ impl KamafeuStudioApp {
                     CentralPanel::default()
                         .frame(Frame::none().fill(bg_canvas))
                         .show(ctx, |ui| {
-                            self.draw_piano_roll_panel(
-                                ui,
-                                piano_edit_snapshot,
-                                &mut ruler_alias_to_edit,
-                            );
+                            self.draw_piano_roll_panel(ui, piano_edit_snapshot);
                         });
                 }
                 crate::gui::types::MobileViewTab::Arrangement => {
@@ -110,7 +112,7 @@ impl KamafeuStudioApp {
                 window = window.fixed_rect(rect);
             }
             if let Some(response) = window.show(ctx, |ui| {
-                self.draw_piano_roll_panel(ui, piano_edit_snapshot, &mut ruler_alias_to_edit);
+                self.draw_piano_roll_panel(ui, piano_edit_snapshot);
             }) {
                 if response.response.drag_stopped() {
                     snap_after_drag = crate::gui::workspace::snap_target(
@@ -124,7 +126,7 @@ impl KamafeuStudioApp {
             CentralPanel::default()
                 .frame(Frame::none().fill(bg_canvas))
                 .show(ctx, |ui| {
-                    self.draw_piano_roll_panel(ui, piano_edit_snapshot, &mut ruler_alias_to_edit);
+                    self.draw_piano_roll_panel(ui, piano_edit_snapshot);
                 });
         }
 
@@ -133,16 +135,13 @@ impl KamafeuStudioApp {
                 snap_after_drag.map(|rect| (crate::gui::workspace::WorkspacePane::PianoRoll, rect));
         }
 
-        #[cfg(not(target_os = "android"))]
-        if let Some((alias, pitch)) = ruler_alias_to_edit {
-            self.open_copaiba_for_alias(&alias, &pitch);
-        }
-
         // Commit qualquer snapshot pendente de arraste assim que o usuário solta o botão do mouse
         let pointer_released = ctx.input(|i| i.pointer.any_released());
         if pointer_released {
             if let Some(snapshot) = self.pending_edit_snapshot.take() {
-                self.undo_manager.push_state(snapshot);
+                if snapshot != self.project {
+                    self.undo_manager.push_state(snapshot);
+                }
             }
         }
     }
@@ -151,7 +150,6 @@ impl KamafeuStudioApp {
         &mut self,
         ui: &mut egui::Ui,
         piano_edit_snapshot: Option<crate::project::model::UProject>,
-        ruler_alias_to_edit: &mut Option<(String, String)>,
     ) {
         let mut preview_freq: Option<f64> = None;
         let mut before_changed = false;
@@ -165,11 +163,22 @@ impl KamafeuStudioApp {
                 .push(crate::project::model::UVoicePart::new("Part 1", 0));
         }
         let part_idx = self
-            .project
-            .parts
-            .iter()
-            .position(|p| p.track_index == active_track)
+            .piano_roll_state
+            .active_part_index
+            .filter(|index| {
+                self.project
+                    .parts
+                    .get(*index)
+                    .is_some_and(|part| part.track_index == active_track)
+            })
+            .or_else(|| {
+                self.project
+                    .parts
+                    .iter()
+                    .position(|p| p.track_index == active_track)
+            })
             .unwrap_or(0);
+        self.piano_roll_state.active_part_index = Some(part_idx);
 
         let markers = self.project.markers.clone();
         let sections = self.project.sections.clone();
@@ -223,41 +232,107 @@ impl KamafeuStudioApp {
             .filter(|part| part.track_index != active_track)
             .collect();
         let active_notes = &mut active_part.notes;
+        let active_timbre_curve = &mut active_part.timbre_curve;
 
         // Sync loop state to piano_roll_state
         self.piano_roll_state.loop_enabled = self.transport_state.loop_enabled;
         self.piano_roll_state.loop_start_ms = self.transport_state.loop_start_ms;
         self.piano_roll_state.loop_end_ms = self.transport_state.loop_end_ms;
 
-        let diffsinger_bank = self.project.tracks.get(active_track)
+        let diffsinger_bank = self
+            .project
+            .tracks
+            .get(active_track)
             .and_then(|track| track.voicebank_path.as_deref())
             .and_then(|path| crate::voicebank::diffsinger::DiffSingerBank::inspect(path).ok())
             .filter(|bank| bank.loadable);
-        let diffsinger_language = self.project.tracks.get(active_track)
+        let diffsinger_language = self
+            .project
+            .tracks
+            .get(active_track)
             .and_then(|track| track.diffsinger_language.as_deref())
             .map(str::to_owned)
-            .or_else(|| diffsinger_bank.as_ref().and_then(|bank| {
-                bank.language_ids.contains_key("pt").then(|| "pt".to_owned())
-                    .or_else(|| bank.language_ids.contains_key("en").then(|| "en".to_owned()))
-                    .or_else(|| bank.languages.first().cloned())
-            }));
-        let diffsinger_phonemizer = self.project.tracks.get(active_track)
-            .and_then(|track| track.diffsinger_phonemizer)
-            .unwrap_or_else(|| if diffsinger_language.as_deref() == Some("pt") {
-                crate::voicebank::diffsinger::DiffSingerPhonemizer::BrapaPhonetic
-            } else {
-                crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic
+            .or_else(|| {
+                diffsinger_bank.as_ref().and_then(|bank| {
+                    bank.language_ids
+                        .contains_key("pt")
+                        .then(|| "pt".to_owned())
+                        .or_else(|| {
+                            bank.language_ids
+                                .contains_key("en")
+                                .then(|| "en".to_owned())
+                        })
+                        .or_else(|| bank.languages.first().cloned())
+                })
             });
-        let diffsinger_speaker = self.project.tracks.get(active_track)
+        let diffsinger_phonemizer = self
+            .project
+            .tracks
+            .get(active_track)
+            .and_then(|track| track.diffsinger_phonemizer)
+            .unwrap_or_else(|| {
+                if diffsinger_language.as_deref() == Some("pt") {
+                    crate::voicebank::diffsinger::DiffSingerPhonemizer::BrapaPhonetic
+                } else {
+                    crate::voicebank::diffsinger::DiffSingerPhonemizer::Automatic
+                }
+            });
+        let diffsinger_speaker = self
+            .project
+            .tracks
+            .get(active_track)
             .and_then(|track| track.diffsinger_speaker.as_deref())
-            .or_else(|| diffsinger_bank.as_ref().and_then(|bank| bank.speakers.first().map(String::as_str)));
-        let diffsinger_context = diffsinger_bank.as_ref().zip(diffsinger_language.as_deref())
+            .or_else(|| {
+                diffsinger_bank
+                    .as_ref()
+                    .and_then(|bank| bank.speakers.first().map(String::as_str))
+            });
+        let diffsinger_context = diffsinger_bank
+            .as_ref()
+            .zip(diffsinger_language.as_deref())
             .zip(diffsinger_speaker)
             .map(|((bank, language), speaker)| (bank, language, diffsinger_phonemizer, speaker));
+
+        let envelope_menu_action = crate::gui::toolbar::draw_piano_roll_header(
+            ui,
+            &self.config.theme,
+            self.config.language,
+            &mut self.piano_roll_state.active_tool,
+            &mut self.piano_roll_state.pitch_sub_tool,
+            &mut self.piano_roll_state.chord_quality,
+            &mut self.piano_roll_state.active_annotation_tool,
+            &mut self.piano_roll_state.annotation_text,
+            &mut self.piano_roll_state.annotation_font_monospace,
+            &mut self.piano_roll_state.annotation_font_size,
+            &mut self.piano_roll_state.annotation_next_number,
+            &mut self.piano_roll_state.annotation_countdown_bars,
+            &mut self.piano_roll_state.active_annotation_color,
+            &mut self.piano_roll_state.active_annotation_width,
+            &mut self.piano_roll_state.request_undo,
+            &mut self.piano_roll_state.show_envelope_handles,
+            &mut self.transport_state.grid_snap,
+            self.transport_state.bpm,
+            self.piano_roll_state.px_per_ms,
+        );
+
+        let batch_grid_step = self
+            .transport_state
+            .grid_snap
+            .step_ms_with_zoom(self.transport_state.bpm, self.piano_roll_state.px_per_ms)
+            .unwrap_or(60_000.0 / self.transport_state.bpm / 4.0);
+        crate::gui::piano_roll::batch_tools::draw_toolbar(
+            ui,
+            active_notes,
+            &mut self.piano_roll_state,
+            &self.config.theme,
+            self.config.language,
+            batch_grid_step,
+        );
 
         draw_piano_roll(
             ui,
             active_notes,
+            Some(active_timbre_curve),
             &secondary_parts,
             active_part_position_ms,
             &markers,
@@ -275,13 +350,11 @@ impl KamafeuStudioApp {
             diffsinger_context,
             self.config.language,
             playback_status,
+            &self.selected_resampler,
             &mut |freq| preview_freq = Some(freq),
             &mut || before_changed = true,
             &mut || note_changed = true,
             &mut |t| scrubbed_t = Some(t),
-            &mut |alias, pitch| {
-                *ruler_alias_to_edit = Some((alias.to_string(), pitch.to_string()));
-            },
         );
 
         // Sync loop state back to transport_state if edited in piano roll
@@ -297,10 +370,14 @@ impl KamafeuStudioApp {
             self.playback_start_offset_ms = t;
         }
 
-        // Note selection/editing must stay silent. Audio preview is reserved
-        // for the transport play action, so clicking or dragging a note does
-        // not trigger the piano preview.
-        let _ = preview_freq;
+        // Dispara sound preview imediato em tempo real ao segurar ou desenhar notas e clicar nas teclas do piano
+        if let Some(freq) = preview_freq {
+            if freq > 15.0 && freq < 20_000.0 {
+                self.audio_player.play_note_preview(freq);
+            }
+        } else if !ui.input(|i| i.pointer.primary_down() || i.pointer.secondary_down()) {
+            self.audio_player.stop_note_preview();
+        }
 
         if before_changed {
             if let Some(snapshot) = piano_edit_snapshot.clone() {
@@ -310,48 +387,74 @@ impl KamafeuStudioApp {
             }
         }
 
+        // Keep one complete before state for native-property typing/drags,
+        // including any neighbour changes made by overlap normalization.
+        if self.piano_roll_state.property_project_snapshot.is_none() {
+            if let Some((index, before)) = &self.piano_roll_state.property_edit_snapshot {
+                let mut snapshot = self.project.clone();
+                if let Some(note) = snapshot
+                    .parts
+                    .get_mut(part_idx)
+                    .and_then(|part| part.notes.get_mut(*index))
+                {
+                    *note = before.clone();
+                }
+                self.piano_roll_state.property_project_snapshot = Some(Box::new(snapshot));
+            }
+        }
         if note_changed {
-            if let Some(snapshot) = self.pending_edit_snapshot.take() {
-                self.undo_manager.push_state(snapshot);
+            if let Some(snapshot) = self.piano_roll_state.property_project_snapshot.take() {
+                self.piano_roll_state.property_edit_snapshot = None;
+                if *snapshot != self.project {
+                    self.undo_manager.push_state(*snapshot);
+                }
+            } else if let Some(snapshot) = self.pending_edit_snapshot.take() {
+                if snapshot != self.project {
+                    self.undo_manager.push_state(snapshot);
+                }
             } else if let Some(snapshot) = piano_edit_snapshot {
-                // Operações instantâneas (por exemplo, apagar um ponto)
-                // podem confirmar no mesmo frame sem callback inicial.
-                self.undo_manager.push_state(snapshot);
+                if snapshot != self.project {
+                    self.undo_manager.push_state(snapshot);
+                }
             }
         }
 
         if note_changed || self.piano_roll_state.continuous_edit_dirty {
-            self.ensure_default_portamento();
-            if !self.config.workflow.allow_overlapping_notes {
-                self.resolve_note_overlaps();
+            let adjusting_consonant_timing = self
+                .piano_roll_state
+                .dragging_note_consonant
+                .is_some()
+                || self
+                    .piano_roll_state
+                    .dragging_phoneme_handle
+                    .is_some_and(|(_, kind, _, _)| kind == 2);
+            if !adjusting_consonant_timing {
+                self.ensure_default_portamento();
+                if !self.config.workflow.allow_overlapping_notes {
+                    self.resolve_note_overlaps();
+                }
             }
             self.piano_roll_state.continuous_edit_dirty = false;
             self.is_dirty = true;
         }
 
+        if let Some(action) = envelope_menu_action {
+            match action {
+                crate::gui::toolbar::EnvelopeMenuAction::Acpt => self.apply_envelope_acpt(),
+                crate::gui::toolbar::EnvelopeMenuAction::P2P3 => self.apply_envelope_p2p3(),
+                crate::gui::toolbar::EnvelopeMenuAction::P1P4 => self.apply_envelope_p1p4(),
+                crate::gui::toolbar::EnvelopeMenuAction::Opt => self.apply_envelope_opt(),
+                crate::gui::toolbar::EnvelopeMenuAction::Reset => self.apply_envelope_reset(),
+            }
+        }
+
         if self.piano_roll_state.request_undo {
             self.piano_roll_state.request_undo = false;
-            self.pending_edit_snapshot = None;
-            if let Some(prev) = self.undo_manager.undo(self.project.clone()) {
-                self.project = prev;
-                self.piano_roll_state.phoneme_cache.clear();
-                self.piano_roll_state.note_phonemes_cache.clear();
-                self.piano_roll_state.continuous_edit_dirty = false;
-                self.is_dirty = true;
-                self.transport_state.status_message = "Desfeito (Undo)".to_string();
-            }
+            self.apply_project_history(ui.ctx(), crate::gui::history::HistoryAction::Undo);
         }
         if self.piano_roll_state.request_redo {
             self.piano_roll_state.request_redo = false;
-            self.pending_edit_snapshot = None;
-            if let Some(next) = self.undo_manager.redo(self.project.clone()) {
-                self.project = next;
-                self.piano_roll_state.phoneme_cache.clear();
-                self.piano_roll_state.note_phonemes_cache.clear();
-                self.piano_roll_state.continuous_edit_dirty = false;
-                self.is_dirty = true;
-                self.transport_state.status_message = "Refeito (Redo)".to_string();
-            }
+            self.apply_project_history(ui.ctx(), crate::gui::history::HistoryAction::Redo);
         }
         if self.piano_roll_state.request_cut {
             self.piano_roll_state.request_cut = false;
@@ -391,7 +494,16 @@ impl KamafeuStudioApp {
         }
         if self.piano_roll_state.request_rephonemize {
             self.piano_roll_state.request_rephonemize = false;
-            self.rephonemize_all_notes();
+            let target_indices = self
+                .piano_roll_state
+                .request_rephonemize_note_indices
+                .take()
+                .unwrap_or_default();
+            if target_indices.is_empty() {
+                self.rephonemize_all_notes();
+            } else {
+                self.rephonemize_selected_notes(&target_indices);
+            }
         }
         if self.piano_roll_state.request_humanize {
             self.piano_roll_state.request_humanize = false;
@@ -448,6 +560,7 @@ impl KamafeuStudioApp {
                 self.play_current_track();
             }
         }
+        self.apply_piano_roll_batch_preview();
     }
 
     fn draw_mobile_settings(&mut self, ui: &mut egui::Ui) {
